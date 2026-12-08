@@ -295,6 +295,12 @@ The native BigFur executor fixtures check host custody and sandbox
 arguments with synthetic providers. The optional Linux installed-Codex
 loopback check has its own instructions. The verification records identify
 the revision and environment used for hosted and live acceptance.
+
+On Windows, `cutover`, `scheduler` and `store` panic with `unsafe node ACL
+grants another account access` when the run happens under a non-standard
+`%TEMP%` or a non-standard CU profile: the profile they create inherits that
+directory's ACL. It is the environment, not the code — run those suites under a
+standard user profile to see them pass, and do not weaken the assertions.
 [CI workflow](.github/workflows/ci.yml) ·
 [Gateway loopback tests](docs/cloud-gateway-phase-2-local.md) ·
 [Linux runner tests](docs/gateway-linux-runner.md) ·
