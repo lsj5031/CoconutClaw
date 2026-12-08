@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "build": 1,
   "appearance": "light",
-  "minRuntime": "0.6.0",
+  "minRuntime": "0.8",
   "window": {
     "defaultSize": { "width": 820, "height": 560 },
     "minSize": { "width": 640, "height": 460 }
