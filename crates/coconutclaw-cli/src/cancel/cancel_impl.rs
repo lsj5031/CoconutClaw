@@ -115,11 +115,6 @@ impl CancelRouter {
         guard.push(Arc::downgrade(&flag));
     }
 
-    /// The path being watched (for debugging / logging).
-    #[allow(dead_code)]
-    pub(crate) fn marker_path(&self) -> &PathBuf {
-        &self.marker_path
-    }
 }
 
 /// Signal all live cancel flags in the registry.

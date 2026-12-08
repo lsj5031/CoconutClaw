@@ -605,7 +605,6 @@ dependencies = [
  "coconutclaw-config",
  "libc",
  "serde_json",
- "shlex",
  "tracing",
  "windows-sys 0.61.2",
 ]
