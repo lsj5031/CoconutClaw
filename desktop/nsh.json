@@ -6,8 +6,22 @@
   "appearance": "light",
   "minRuntime": "0.8",
   "window": {
-    "defaultSize": { "width": 820, "height": 560 },
-    "minSize": { "width": 640, "height": 460 }
+    "defaultSize": {
+      "width": 820,
+      "height": 560
+    },
+    "minSize": {
+      "width": 640,
+      "height": 460
+    }
   },
-  "capabilities": { "picker": true }
+  "capabilities": {
+    "picker": true
+  },
+  "theme": "./theme.json",
+  "resolve": {
+    "alias": {
+      "@": "./"
+    }
+  }
 }

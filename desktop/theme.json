@@ -1,0 +1,62 @@
+{
+  "name": "Apple",
+  "cssVars": {
+    "theme": {
+      "font-sans": "system-ui",
+      "font-mono": "monospace",
+      "radius": "8px",
+      "radius-md": "8px",
+      "radius-lg": "12px",
+      "radius-xl": "16px",
+      "scrim": "oklch(0 0 0 / 0.4)",
+      "media": "oklch(0.1869 0.0151 266.766)",
+      "on-media": "oklch(1 0 0)"
+    },
+    "light": {
+      "background": "oklch(1 0 0)",
+      "card": "oklch(1 0 0)",
+      "popover": "oklch(1 0 0)",
+      "muted": "oklch(0.93459 0.00268 286.348)",
+      "surface": "oklch(0.95241 0.00133 286.375)",
+      "foreground": "oklch(0 0 0)",
+      "muted-foreground": "oklch(0.51720 0.0059 286.23)",
+      "faint": "oklch(0.82403 0.00276 286.339)",
+      "primary": "oklch(0.60276 0.21771 257.424)",
+      "primary-foreground": "oklch(1 0 0)",
+      "secondary": "oklch(0.95241 0.00133 286.375)",
+      "accent": "oklch(0.93459 0.00268 286.348)",
+      "brand": "var(--primary)",
+      "border": "oklch(0.89478 0.00135 286.373)",
+      "line": "oklch(0.35885 0.01198 285.781 / 0.2)",
+      "input": "oklch(0.82715 0.00276 286.339)",
+      "ring": "oklch(0.60276 0.21771 257.424)",
+      "info": "oklch(0.52026 0.21771 257.424)",
+      "success": "oklch(0.50095 0.14614 147.502)",
+      "warning": "oklch(0.52987 0.14708 48.886)",
+      "destructive": "oklch(0.53421 0.23214 28.659)"
+    },
+    "dark": {
+      "background": "oklch(0 0 0)",
+      "card": "oklch(0.22728 0.00382 286.092)",
+      "popover": "oklch(0.2939 0.00358 286.177)",
+      "muted": "oklch(0.31868 0.00703 285.994)",
+      "surface": "oklch(0.31868 0.00703 285.994)",
+      "foreground": "oklch(1 0 0)",
+      "muted-foreground": "oklch(0.69188 0.01016 286.127)",
+      "faint": "oklch(0.46933 0.00797 286.089)",
+      "primary": "oklch(0.62425 0.20558 255.486)",
+      "primary-foreground": "oklch(1 0 0)",
+      "secondary": "oklch(0.31868 0.00703 285.994)",
+      "accent": "oklch(0.31868 0.00703 285.994)",
+      "brand": "var(--primary)",
+      "border": "oklch(0.3301 0.00522 286.11)",
+      "line": "oklch(0.44729 0.00645 286.136 / 0.6)",
+      "input": "oklch(0.36496 0.00509 286.145)",
+      "ring": "oklch(0.62425 0.20558 255.486)",
+      "info": "oklch(0.70925 0.20558 255.486)",
+      "success": "oklch(0.75555 0.20825 146.984)",
+      "warning": "oklch(0.78237 0.17106 67.223)",
+      "destructive": "oklch(0.77080 0.22361 28.292)"
+    }
+  }
+}

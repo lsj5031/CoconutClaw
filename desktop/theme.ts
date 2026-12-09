@@ -1,123 +1,73 @@
-// Design tokens for the desktop companion.
+// Which token of the theme in theme.json each part of the window uses.
 //
-// Every colour, surface, focus ring and motion class the window uses is named
-// here once. `theme` is what App.tsx imports; `dark` is the same token set for a
-// dark appearance and is exported unwired, because NSH reports the appearance
-// through a host API this app does not use yet. Switching is one line:
-// `export const theme = dark`.
+// The palette, the radii and the appearance live in theme.json (Apple, installed
+// with `shadcn-nsh init --theme apple`); this file only names the roles App.tsx
+// asks for. A class here is a theme token, so every one of them follows the
+// theme and turns with the appearance on its own: there is no second colour set
+// to keep in step.
+
+import { token } from "nsh";
 
 import type { Tone } from "./snapshot";
 
-const light = {
-  canvas: "bg-[#f3f5f9]",
-  surface: "bg-white",
-  border: "border-[#d8dfe8]",
+export const theme = {
+  canvas: "bg-background",
+  surface: "bg-card",
+  border: "border-border",
 
-  rail: "bg-[#212635]",
-  railTitle: "text-white",
-  railItem: "text-[#c5ccdd]",
-  railItemHover: "hover:bg-[#33394a] active:bg-[#444c60]",
-  railItemSelected: "bg-[#dce7fb] active:bg-[#c6d8f7]",
-  railItemSelectedText: "text-[#192843]",
+  rail: "bg-muted",
+  railTitle: "text-foreground",
+  railItem: "text-muted-foreground",
+  railItemHover: "hover:bg-accent active:bg-accent",
+  railItemSelected: "bg-primary active:bg-primary",
+  railItemSelectedText: "text-primary-foreground",
 
-  heading: "text-[#1d2938]",
-  value: "text-[#1d2938]",
-  label: "text-[#526174]",
-  muted: "text-[#526174]",
-  secondary: "text-[#354459]",
+  heading: "text-foreground",
+  value: "text-foreground",
+  label: "text-muted-foreground",
+  muted: "text-muted-foreground",
+  secondary: "text-foreground",
 
-  button: "border-[#78889d] bg-white hover:bg-[#eef2f6] active:bg-[#dce7fb]",
-  buttonDisabled: "border-[#d8dfe8] bg-[#eef2f6]",
-  buttonDisabledText: "text-[#526174]",
+  button: "border-border bg-card hover:bg-accent active:bg-accent",
+  buttonDisabled: "border-border bg-muted",
+  buttonDisabledText: "text-muted-foreground",
 
-  chip: "border-[#d8dfe8] bg-white hover:bg-[#eef2f6]",
-  chipText: "text-[#354459]",
-  chipSelected: "border-[#1d2938] bg-[#1d2938]",
-  chipSelectedText: "text-white",
+  chip: "border-border bg-card hover:bg-accent",
+  chipText: "text-foreground",
+  chipSelected: "border-primary bg-primary",
+  chipSelectedText: "text-primary-foreground",
 
-  errorSurface: "border-[#efd2c8] bg-[#fff3ee]",
-  errorText: "text-[#913c27]",
-  demoSurface: "border-[#f0d9a8] bg-[#fff0d2]",
-  demoText: "text-[#764608]",
+  errorSurface: "border-destructive bg-card",
+  errorText: "text-destructive",
+  demoSurface: "border-warning bg-card",
+  demoText: "text-warning",
 
-  spinner: "border-[#9ebffb] border-t-transparent",
+  spinner: "border-muted-foreground border-t-transparent",
 
   tone: {
-    attention: "text-[#764608]",
-    pending: "text-[#1756ad]",
-    ok: "text-[#17614c]",
-    neutral: "text-[#526174]",
+    attention: "text-warning",
+    pending: "text-info",
+    ok: "text-success",
+    neutral: "text-muted-foreground",
   } as Record<Tone, string>,
   pill: {
-    attention: "bg-[#fff0d2] text-[#764608]",
-    pending: "bg-[#dce7fb] text-[#192843]",
-    ok: "bg-[#e4f2ec] text-[#17614c]",
-    neutral: "bg-[#eef2f6] text-[#354459]",
+    attention: "bg-muted text-warning",
+    pending: "bg-muted text-info",
+    ok: "bg-muted text-success",
+    neutral: "bg-muted text-muted-foreground",
   } as Record<Tone, string>,
 
-  focus: { outlineWidth: 2, outlineOffset: 2, outlineColor: "#1756ad" },
-  navFocus: { outlineWidth: 2, outlineOffset: 2, outlineColor: "#9ebffb" },
+  // Read where they are drawn, so the ring follows the appearance.
+  get focus() {
+    return { outlineWidth: 2, outlineOffset: 2, outlineColor: token("ring") };
+  },
+  get navFocus() {
+    return { outlineWidth: 2, outlineOffset: 2, outlineColor: token("ring") };
+  },
 
   press: "transition duration-100",
   spin: "motion-safe:animate-spin",
   pulse: "motion-safe:animate-pulse",
 };
 
-export type Theme = typeof light;
-
-export const dark: Theme = {
-  canvas: "bg-[#0f1218]",
-  surface: "bg-[#171b24]",
-  border: "border-[#2b3243]",
-
-  rail: "bg-[#0b0e14]",
-  railTitle: "text-[#eef1f7]",
-  railItem: "text-[#aeb7c8]",
-  railItemHover: "hover:bg-[#1d2331] active:bg-[#262e3f]",
-  railItemSelected: "bg-[#dce7fb] active:bg-[#c6d8f7]",
-  railItemSelectedText: "text-[#192843]",
-
-  heading: "text-[#eef1f7]",
-  value: "text-[#e6e9f0]",
-  label: "text-[#98a2b4]",
-  muted: "text-[#98a2b4]",
-  secondary: "text-[#c2cad8]",
-
-  button: "border-[#5b6a82] bg-[#171b24] hover:bg-[#1d2331] active:bg-[#262e3f]",
-  buttonDisabled: "border-[#2b3243] bg-[#141821]",
-  buttonDisabledText: "text-[#98a2b4]",
-
-  chip: "border-[#2b3243] bg-[#171b24] hover:bg-[#1d2331]",
-  chipText: "text-[#c2cad8]",
-  chipSelected: "border-[#dce7fb] bg-[#dce7fb]",
-  chipSelectedText: "text-[#192843]",
-
-  errorSurface: "border-[#5d2f24] bg-[#2a1a16]",
-  errorText: "text-[#f0a58c]",
-  demoSurface: "border-[#5a4415] bg-[#2a2313]",
-  demoText: "text-[#f2c46b]",
-
-  spinner: "border-[#33507f] border-t-transparent",
-
-  tone: {
-    attention: "text-[#f2c46b]",
-    pending: "text-[#9ebffb]",
-    ok: "text-[#7fd6b0]",
-    neutral: "text-[#98a2b4]",
-  },
-  pill: {
-    attention: "bg-[#3a2f16] text-[#f2c46b]",
-    pending: "bg-[#1e2b45] text-[#9ebffb]",
-    ok: "bg-[#14312a] text-[#7fd6b0]",
-    neutral: "bg-[#232a38] text-[#c2cad8]",
-  },
-
-  focus: { outlineWidth: 2, outlineOffset: 2, outlineColor: "#9ebffb" },
-  navFocus: { outlineWidth: 2, outlineOffset: 2, outlineColor: "#9ebffb" },
-
-  press: "transition duration-100",
-  spin: "motion-safe:animate-spin",
-  pulse: "motion-safe:animate-pulse",
-};
-
-export const theme = light;
+export type Theme = typeof theme;
