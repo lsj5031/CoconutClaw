@@ -278,6 +278,11 @@ owns cancellation and reconciliation, and delivers results.
   [Desktop startup and rollout gates](docs/desktop/README.md) ·
   [Package validation](docs/desktop/validation.md)
 
+  ![The companion on Nodes, showing its synthetic demo](docs/screenshots/home-nodes.png)
+
+  **Nodes** opened without an export: the synthetic demo, with two runners and
+  their saved reachability observations.
+
 ## Local verification
 
 ```sh
