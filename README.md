@@ -1,5 +1,7 @@
 # CoconutClaw
 
+<img src="logo.jpg" alt="The CoconutClaw mark" width="96" align="right">
+
 Send a task to your Telegram bot in the private topic configured for BigFur.
 The cloud gateway queues it for an enrolled Linux, macOS or native Windows
 runner. The runner starts Codex in its assigned workspace, and BigFur sends
@@ -278,10 +280,14 @@ owns cancellation and reconciliation, and delivers results.
   [Desktop startup and rollout gates](docs/desktop/README.md) ·
   [Package validation](docs/desktop/validation.md)
 
-  ![The companion on Nodes, showing its synthetic demo](docs/screenshots/home-nodes.png)
+  ![The companion on Nodes in the light appearance](docs/screenshots/apple-light.png)
 
-  **Nodes** opened without an export: the synthetic demo, with two runners and
-  their saved reachability observations.
+  **Nodes** in the light appearance, opened without an export: the synthetic
+  demo, with two runners and their saved reachability observations.
+
+  ![The companion on Nodes in the dark appearance](docs/screenshots/apple-dark.png)
+
+  The same page in the dark appearance.
 
 ## Local verification
 

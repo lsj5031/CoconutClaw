@@ -5,6 +5,7 @@
   "build": 1,
   "appearance": "light",
   "minRuntime": "0.8",
+  "icon": "assets/icon.png",
   "window": {
     "defaultSize": {
       "width": 820,
