@@ -8,6 +8,14 @@ runner. The runner starts Codex in its assigned workspace, and BigFur sends
 the text reply to the same topic. You can submit work while the selected
 runner is offline, within the deployment's admission limits.
 
+## Install
+
+```sh
+cargo build --release -p coconutclaw --locked
+```
+
+See [Standalone polling on Linux or macOS](#standalone-polling-on-linux-or-macos) for the full setup.
+
 ```mermaid
 flowchart LR
     Telegram -->|HTTPS webhook| Worker[Cloudflare Worker]
