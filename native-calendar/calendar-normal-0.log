@@ -1,0 +1,3 @@
+[2m2026-12-10T23:25:14.038692Z[0m [32m INFO[0m [2mcoconutclaw::telegram[0m[2m:[0m private chat topic capabilities; enable/disable topic mode manually in BotFather; root and topic sessions always remain separate [3mhas_topics_enabled[0m[2m=[0mtrue [3mallows_users_to_create_topics[0m[2m=[0mfalse
+[2m2026-12-10T23:25:16.026421Z[0m [33m WARN[0m [2mcoconutclaw::loops::poll[0m[2m:[0m telegram polling failed: telegram HTTP 500: fixture fetch failure
+[2m2026-12-10T23:25:16.355385Z[0m [32m INFO[0m [1mprocess_turn[0m[1m{[0m[3minput_type[0m[2m=[0mtext [3mprovider[0m[2m=[0m"codex"[1m}[0m[2m:[0m [2mcoconutclaw::turn[0m[2m:[0m turn completed [3mduration_ms[0m[2m=[0m341 [3mstatus[0m[2m=[0mok [3mretries[0m[2m=[0m0

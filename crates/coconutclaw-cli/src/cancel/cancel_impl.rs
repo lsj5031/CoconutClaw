@@ -114,7 +114,6 @@ impl CancelRouter {
         guard.retain(|w| w.strong_count() > 0);
         guard.push(Arc::downgrade(&flag));
     }
-
 }
 
 /// Signal all live cancel flags in the registry.
