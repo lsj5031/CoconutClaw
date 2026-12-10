@@ -102,8 +102,7 @@ opening ingress. [Production cutover and limits](docs/bigfur-direct-retirement.m
 - **Cloudflare.** A Workers account, HTTPS Custom Domain, SQLite `BotLedger`
   Durable Object, Worker version metadata and the pinned `cf` CLI. Building the
   Worker requires Rust with the `wasm32-unknown-unknown` target,
-  `wasm-bindgen-cli` `0.2.130` and the locked npm dependencies. The Worker
-  build uses Node 24.
+  `wasm-bindgen-cli` `0.2.130` and the locked npm dependencies. CI uses Node 24.
   Set `CUTOVER_TARGET` for the exact deployment, generation and object and
   `PRODUCTION_TELEGRAM_SCOPE` to `<chat-id>:<topic-id>`. Point the bot's
   webhook at `/v1/telegram` on the Custom Domain after handoff. Use distinct
@@ -273,8 +272,8 @@ owns cancellation and reconciliation, and delivers results.
   `& $Bin --data-dir $RunnerData nodes start`, wait
   for `Runner ready`, and use `nodes status` from another terminal. Ctrl+C
   stops the foreground runner. Restart with the same root. Windows uses Job
-  Objects for owned descendants. The custody, ACL, pairing and restart tests run
-  locally. Dated fleet receipts cover earlier revisions.
+  Objects for owned descendants. The CI workflow requires native custody, ACL,
+  pairing and restart tests. Dated fleet receipts cover earlier revisions.
   Windows service management is unavailable through `coconutclaw service`.
   [Native Windows PowerShell guide](docs/windows-onboarding.md)
 - **Desktop companion.** Open the packaged app directly for its synthetic
@@ -308,7 +307,9 @@ cargo test --workspace --all-targets --locked
 ```
 
 Build the normal CLI before the native lifecycle tests. Workspace tests use
-fake Telegram endpoints and fake Codex executables.
+fake Telegram endpoints and fake Codex executables. CI runs native checks on
+Linux, macOS and Windows. Its Ubuntu gateway job exercises local fixture
+phases and validates the disabled Worker bundle with a `cf` dry run.
 The native BigFur executor fixtures check host custody and sandbox
 arguments with synthetic providers. The optional Linux installed-Codex
 loopback check has its own instructions. The verification records identify
@@ -319,10 +320,7 @@ grants another account access` when the run happens under a non-standard
 `%TEMP%` or a non-standard CU profile: the profile they create inherits that
 directory's ACL. It is the environment, not the code — run those suites under a
 standard user profile to see them pass, and do not weaken the assertions.
-Run the checks above locally before you push; GitHub runs no checks on pushes
-or pull requests. A release is packaged locally and uploaded by hand.
-
-
+[CI workflow](.github/workflows/ci.yml) ·
 [Gateway loopback tests](docs/cloud-gateway-phase-2-local.md) ·
 [Linux runner tests](docs/gateway-linux-runner.md) ·
 [Native sandbox fixture](docs/bigfur-manual-placement.md#native-sandbox-fixture) ·
