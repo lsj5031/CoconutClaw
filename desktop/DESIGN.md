@@ -15,15 +15,16 @@ colors:
     foreground: "#000000"
     muted-foreground: "#68686b"
     faint: "#c5c5c7"
-    primary: "#007aff"
+    primary: "#0062d0"
     primary-foreground: "#ffffff"
     secondary: "#efeff0"
     accent: "#e9e9eb"
-    brand: "#007aff"
+    active: "#d8d8da"
+    brand: "#0062d0"
     border: "#dcdcdd"
     line: "#3c3c4333"
     input: "#c6c6c8"
-    ring: "#007aff"
+    ring: "#0062d0"
     info: "#005fe2"
     success: "#02792c"
     warning: "#ac4b00"
@@ -37,11 +38,12 @@ colors:
     foreground: "#ffffff"
     muted-foreground: "#9b9ba2"
     faint: "#5a5a5f"
-    primary: "#0a84ff"
+    primary: "#0a72e0"
     primary-foreground: "#ffffff"
     secondary: "#323236"
     accent: "#323236"
-    brand: "#0a84ff"
+    active: "#2b2b2e"
+    brand: "#0a72e0"
     border: "#353538"
     line: "#54545899"
     input: "#3e3e41"
@@ -196,15 +198,16 @@ Apple Human Interface Guidelines / UIKit system palette (`systemBlue`, `systemBa
 - **`foreground`**: light `#000000`, dark `#ffffff`
 - **`muted-foreground`**: light `#68686b`, dark `#9b9ba2`
 - **`faint`**: light `#c5c5c7`, dark `#5a5a5f`
-- **`primary`**: light `#007aff`, dark `#0a84ff`
+- **`primary`**: light `#0062d0`, dark `#0a72e0`
 - **`primary-foreground`**: light `#ffffff`, dark `#ffffff`
 - **`secondary`**: light `#efeff0`, dark `#323236`
 - **`accent`**: light `#e9e9eb`, dark `#323236`
-- **`brand`**: light `#007aff`, dark `#0a84ff`
+- **`active`**: light `#d8d8da`, dark `#2b2b2e`
+- **`brand`**: light `#0062d0`, dark `#0a72e0`
 - **`border`**: light `#dcdcdd`, dark `#353538`
 - **`line`**: light `#3c3c4333`, dark `#54545899`
 - **`input`**: light `#c6c6c8`, dark `#3e3e41`
-- **`ring`**: light `#007aff`, dark `#0a84ff`
+- **`ring`**: light `#0062d0`, dark `#0a84ff` (the darker primary leaves the ring under 3:1 on the rail)
 - **`info`**: light `#005fe2`, dark `#36a0ff`
 - **`success`**: light `#02792c`, dark `#30d158`
 - **`warning`**: light `#ac4b00`, dark `#ff9f0a`
@@ -235,7 +238,8 @@ Apple Liquid Glass depth: `raised` (vibrancy thin), `overlay` (vibrancy regular,
 
 ## Motion & Micro-interaction
 
-- Press scale: `0.97`, stretch `0.12` at full reach under a mouse, follow `6`pt, state transition: 120ms `out-cubic`, spring `360/30/1`, theme switch: `dissolve` (240ms).
+- Press scale: `0.97`, stretch `0.12` at full reach under a mouse, follow `6`pt, state transition: 150ms `out-cubic`, spring `360/30/1`, theme switch: `dissolve` (240ms).
+- Hover is the light `accent` wash and only answers a fine pointer; a press is the darker `active` wash plus the `0.97` scale. Page swaps are instant: a keyboard-initiated action gets no animation.
 
 ## Voice & Content Strategy
 

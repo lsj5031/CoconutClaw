@@ -1,4 +1,4 @@
-import { cleanup, LayoutAnimation, mount, Picker, Scroll, signal, Text, View } from "nsh";
+import { cleanup, mount, Picker, Scroll, signal, Text, View } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { demo } from "./demo";
 import { readRunner, requestRunner, runnerLabels } from "./local-runner";
@@ -83,9 +83,14 @@ function Fact(props: {
   );
 }
 
+// A waiting state is drawn as an outline with a hollow dot; everything else keeps
+// the filled pill it had.
 function Pill(props: { label: string; tone: Tone }) {
   return (
-    <Text class={`rounded px-2 py-1 text-sm font-semibold ${theme.pill[props.tone]}`}>{props.label}</Text>
+    <View class={`flex-row items-center gap-1.5 rounded px-2 py-1 ${theme.pill[props.tone]}`}>
+      {props.tone === "pending" ? <View class={`h-1.5 w-1.5 shrink-0 rounded-full ${theme.pendingDot}`} /> : null}
+      <Text class={`text-sm font-semibold ${theme.pillText[props.tone]}`}>{props.label}</Text>
+    </View>
   );
 }
 
@@ -370,9 +375,8 @@ function App() {
 
   function showPage(target: Page) {
     if (page() === target) return;
-    // A page swap is a fade, not a slide: 180 ms on an ease-out curve, under the
-    // 300 ms the app allows itself. `easeInEaseOut` here was a 300 ms crossfade.
-    LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeOut", "opacity"));
+    // No animation: a page swap comes from the keyboard as often as from a click,
+    // and keyboard-initiated actions get none.
     attentionOnly.set(false);
     page.set(target);
     scroll?.scrollTo({ y: 0, animated: false });
@@ -491,7 +495,7 @@ function App() {
         <Scroll class="flex-1" ref={(ref) => { scroll = ref; }}>
           <View class="gap-4 px-5 py-5">
             <View class="flex-row flex-wrap items-center justify-between gap-2">
-              <Text class={`text-2xl font-semibold ${theme.heading}`} role="header" accessibilityLevel={1}>{page()}</Text>
+              <Text class={`text-[26px] leading-8 font-semibold ${theme.heading}`} role="header" accessibilityLevel={1}>{page()}</Text>
               {page() === "Nodes" && (
                 <ActionButton label="Review public card" disabled={operation() !== null}
                   buttonRef={(ref) => { reviewButton = ref; }} onPress={() => openFile("card")} />

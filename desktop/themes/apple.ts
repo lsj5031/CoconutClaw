@@ -57,16 +57,19 @@ export const apple = defineTheme({
       foreground: "oklch(0 0 0)",
       "muted-foreground": "oklch(0.6347 0.0059 286.23)",
       faint: "oklch(0.82403 0.00276 286.339)",
-      primary: "oklch(0.60276 0.21771 257.424)",
+      primary: "oklch(0.51643 0.18699 257.483)",
       "primary-foreground": "oklch(1 0 0)",
       secondary: "oklch(0.95241 0.00133 286.375)",
       accent: "oklch(0.93459 0.00268 286.348)",
+      // A step darker than `accent`: the pressed wash, so a press never looks
+      // like a hover.
+      active: "oklch(0.88300 0.00270 286.350)",
       border: "oklch(0.89478 0.00135 286.373)",
       // UIColor.separator: rgb 60 60 67 at 29% light, 84 84 88 at 60% dark. Translucent, so a rule
       // lifts off whatever it sits on — a card, a field's fill, a stepper's segments — as the system's does.
       line: "oklch(0.35885 0.01198 285.781 / 0.2)",
       input: "oklch(0.82715 0.00276 286.339)",
-      ring: "oklch(0.60276 0.21771 257.424)",
+      ring: "oklch(0.51643 0.18699 257.483)",
       info: "oklch(0.60276 0.21771 257.424)",
       success: "oklch(0.55845 0.14614 147.502)",
       warning: "oklch(0.54737 0.14708 48.886)",
@@ -81,13 +84,17 @@ export const apple = defineTheme({
       foreground: "oklch(1 0 0)",
       "muted-foreground": "oklch(0.68188 0.01016 286.127)",
       faint: "oklch(0.46933 0.00797 286.089)",
-      primary: "oklch(0.62425 0.20558 255.486)",
+      primary: "oklch(0.56370 0.18754 255.941)",
       "primary-foreground": "oklch(1 0 0)",
       secondary: "oklch(0.31868 0.00703 285.994)",
       accent: "oklch(0.31868 0.00703 285.994)",
+      // One step below `accent`, toward the window ground.
+      active: "oklch(0.29026 0.00540 286.059)",
       border: "oklch(0.3301 0.00522 286.11)",
       line: "oklch(0.44729 0.00645 286.136 / 0.6)",
       input: "oklch(0.36496 0.00509 286.145)",
+      // The ring keeps the lighter blue in dark: the darker `primary` leaves it at
+      // 2.73:1 on the rail's own fill, under the 3:1 a focus ring needs.
       ring: "oklch(0.62425 0.20558 255.486)",
       info: "oklch(0.62425 0.20558 255.486)",
       success: "oklch(0.75555 0.20825 146.984)",

@@ -17,8 +17,10 @@ export const theme = {
 
   rail: "bg-muted",
   railTitle: "text-foreground",
-  railItem: "text-muted-foreground",
-  railItemHover: "pointer-fine:hover:bg-accent active:bg-accent",
+  // The pressed wash is darker than the hover wash, so the label steps up to full
+  // strength on press and keeps its contrast on the darker fill.
+  railItem: "text-muted-foreground group-active:text-foreground",
+  railItemHover: "group pointer-fine:hover:bg-accent active:bg-active",
   railItemSelected: "bg-primary active:bg-primary",
   railItemSelectedText: "text-primary-foreground",
 
@@ -29,14 +31,18 @@ export const theme = {
   muted: "text-muted-foreground",
   secondary: "text-foreground",
 
-  button: "border-border bg-card pointer-fine:hover:bg-accent active:bg-accent",
+  button: "border-border bg-card pointer-fine:hover:bg-accent active:bg-active",
   buttonDisabled: "border-border bg-muted",
   buttonDisabledText: "text-muted-foreground",
 
-  chip: "border-border bg-card pointer-fine:hover:bg-accent",
+  chip: "border-border bg-card pointer-fine:hover:bg-accent active:bg-active",
   chipText: "text-foreground",
   chipSelected: "border-primary bg-primary",
   chipSelectedText: "text-primary-foreground",
+
+  // A wait is a state, not an alarm: an outline and a hollow dot, in neutral text.
+  // Amber stays for what needs a person.
+  pendingDot: "border border-muted-foreground",
 
   errorSurface: "border-destructive bg-card",
   errorText: "text-destructive",
@@ -47,15 +53,21 @@ export const theme = {
 
   tone: {
     attention: "text-warning",
-    pending: "text-info",
+    pending: "text-muted-foreground",
     ok: "text-success",
     neutral: "text-muted-foreground",
   } as Record<Tone, string>,
   pill: {
-    attention: "bg-muted text-warning",
-    pending: "bg-muted text-info",
-    ok: "bg-muted text-success",
-    neutral: "bg-muted text-muted-foreground",
+    attention: "bg-muted",
+    pending: "border border-border bg-card",
+    ok: "bg-muted",
+    neutral: "bg-muted",
+  } as Record<Tone, string>,
+  pillText: {
+    attention: "text-warning",
+    pending: "text-muted-foreground",
+    ok: "text-success",
+    neutral: "text-muted-foreground",
   } as Record<Tone, string>,
 
   // Read where they are drawn, so the ring follows the appearance.
