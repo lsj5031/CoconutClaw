@@ -297,6 +297,10 @@ owns cancellation and reconciliation, and delivers results.
 
   The same page in the dark appearance.
 
+  Both pictures come from the app's own tests. Run
+  `desktop/scripts/visual.sh` to take them again.
+  [Screenshots and how to make them](docs/screenshots/README.md)
+
 ## Local verification
 
 ```sh
