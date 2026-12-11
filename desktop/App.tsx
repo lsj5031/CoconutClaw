@@ -96,7 +96,7 @@ function Chip(props: { label: string; selected: boolean; disabled?: boolean; onP
       accessibilityState={{ selected: marked(), disabled: props.disabled === true }}
       focusVisibleStyle={theme.focus}
       onPress={() => { if (props.disabled !== true) props.onPress(); }}
-      class={`rounded-md border px-3 py-1 ${theme.press} ${props.disabled === true
+      class={`rounded-md border px-3 py-1 ${props.disabled === true ? "" : theme.press} ${props.disabled === true
         ? theme.buttonDisabled : marked() ? theme.chipSelected : theme.chip}`}>
       <Text class={`text-xs font-semibold ${props.disabled === true
         ? theme.buttonDisabledText : marked() ? theme.chipSelectedText : theme.chipText}`}>
@@ -370,7 +370,9 @@ function App() {
 
   function showPage(target: Page) {
     if (page() === target) return;
-    LayoutAnimation.easeInEaseOut();
+    // A page swap is a fade, not a slide: 180 ms on an ease-out curve, under the
+    // 300 ms the app allows itself. `easeInEaseOut` here was a 300 ms crossfade.
+    LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeOut", "opacity"));
     attentionOnly.set(false);
     page.set(target);
     scroll?.scrollTo({ y: 0, animated: false });
@@ -557,7 +559,7 @@ function ActionButton(props: {
     <View role="button" accessibilityLabel={props.label} accessibilityState={{ disabled: props.disabled }}
       ref={props.buttonRef} focusVisibleStyle={theme.focus}
       onPress={() => { if (!props.disabled) props.onPress(); }}
-      class={`self-start rounded-md border px-3 py-2 ${theme.press} ${props.disabled
+      class={`self-start rounded-md border px-3 py-2 ${props.disabled ? "" : theme.press} ${props.disabled
         ? theme.buttonDisabled : theme.button}`}>
       <Text class={`text-sm font-semibold ${props.disabled ? theme.buttonDisabledText : theme.heading}`}>
         {props.label}

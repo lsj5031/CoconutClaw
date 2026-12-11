@@ -18,21 +18,22 @@ export const theme = {
   rail: "bg-muted",
   railTitle: "text-foreground",
   railItem: "text-muted-foreground",
-  railItemHover: "hover:bg-accent active:bg-accent",
+  railItemHover: "pointer-fine:hover:bg-accent active:bg-accent",
   railItemSelected: "bg-primary active:bg-primary",
   railItemSelectedText: "text-primary-foreground",
 
   heading: "text-foreground",
-  value: "text-foreground",
+  // Digits of one width, so times, run numbers and revisions line up down a column.
+  value: "text-foreground tabular-nums",
   label: "text-muted-foreground",
   muted: "text-muted-foreground",
   secondary: "text-foreground",
 
-  button: "border-border bg-card hover:bg-accent active:bg-accent",
+  button: "border-border bg-card pointer-fine:hover:bg-accent active:bg-accent",
   buttonDisabled: "border-border bg-muted",
   buttonDisabledText: "text-muted-foreground",
 
-  chip: "border-border bg-card hover:bg-accent",
+  chip: "border-border bg-card pointer-fine:hover:bg-accent",
   chipText: "text-foreground",
   chipSelected: "border-primary bg-primary",
   chipSelectedText: "text-primary-foreground",
@@ -65,7 +66,12 @@ export const theme = {
     return { outlineWidth: 2, outlineOffset: 2, outlineColor: token("ring") };
   },
 
-  press: "transition duration-100",
+  // The Apple theme's press scale (DESIGN.md: 0.97), on the ease-out curve at 150 ms.
+  // Hover and press only fire from a fine pointer, and reduced motion keeps the
+  // colour change but drops the scale.
+  // `transition` here is nsh's fixed list (colour, border, opacity, transform,
+  // shadow), not `all`; an arbitrary property list is not a class this engine knows.
+  press: "transition duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] motion-reduce:active:scale-100",
   spin: "motion-safe:animate-spin",
   pulse: "motion-safe:animate-pulse",
 };
