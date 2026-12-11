@@ -12,5 +12,5 @@ test("Jobs, running and finished", async () => {
   expect(shown).toContain("Run #1041");
   expect(shown).toContain("Unknown");
   expect(shown).toContain("Completed");
-  await shot(app, "03-jobs");
+  await shot(app, "02-jobs");
 }, 180_000);

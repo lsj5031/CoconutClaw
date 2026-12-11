@@ -1,12 +1,12 @@
 # Screenshots
 
 The pictures in this folder are taken by the app's own tests, not by hand. They
-read in order, as a short tour: is the fleet healthy, what is running, what is
-scheduled, where does the work go, and how does it look at night.
+read in order, as a short tour: is the fleet healthy, what is running and on
+which runner, what is scheduled, and how does it look at night.
 
 ```sh
 desktop/scripts/visual.sh            # the whole set, in order
-desktop/scripts/visual.sh 03-jobs    # one flow
+desktop/scripts/visual.sh 02-jobs    # one flow
 ```
 
 The script needs a graphical Windows desktop and nothing else. It runs the files
@@ -24,13 +24,24 @@ model or network is involved, and every run has the same content.
 | File | Flow | What it shows |
 | --- | --- | --- |
 | `01-nodes.png` | `01-nodes` | **The fleet at a glance.** **Nodes** in the light appearance, no export open: the first-run state, with the synthetic demo behind its fabricated-data notice, one reachable runner and one that needs attention. This is the hero picture. |
-| `02-node-detail.png` | `02-node-detail` | **One node in detail.** The attention filter leaves the single runner that needs attention, with the saved check time, the last recorded contact and the full public ID. The app has no separate node page; this is the closest view it has. |
-| `03-jobs.png` | `03-jobs` | **Jobs**: one Unknown run without verified evidence, and one Completed run with it and a pending delivery. |
-| `04-routing.png` | `04-routing` | **Routing**: where new Telegram text tasks go, and that existing jobs keep their assignment. |
-| `05-schedules.png` | `05-schedules` | **Schedules**: a blocked weekly schedule with its timing policies, and a finished one-off. |
-| `06-nodes-dark.png` | `06-nodes-dark` | **The same fleet view at night.** `desktop/App.dark.tsx` mounts the app and sets the appearance the Apple theme already has. |
+| `02-jobs.png` | `02-jobs` | **Jobs**: one Unknown run without verified evidence, and one Completed run with it and a pending delivery. Each run names the runner that owns it, so the page reads as one runner's work. |
+| `03-schedules.png` | `03-schedules` | **Schedules**: a blocked weekly schedule with its timing policies, and a finished one-off. |
+| `04-nodes-dark.png` | `04-nodes-dark` | **The same fleet view at night.** `desktop/App.dark.tsx` mounts the app and sets the appearance the Apple theme already has. |
 
 The page list on the left is the app's sidebar; it is in every picture.
+
+## What is not in the set
+
+Two views of the app are left out on purpose, because they leave most of the
+window blank and read as an unfinished page in a tour:
+
+- **Routing.** The page holds one card of three lines in the demo, so 69% of the
+  frame below it is empty. Where work goes is still visible in `02-jobs.png`:
+  every run names the runner that owns it.
+- **One runner alone.** The app has no node page and no filter by runner, so the
+  only view of a single runner is its row on **Nodes** and the runner named on
+  its jobs. A close-up of one runner leaves more of the window blank than the
+  Routing page does.
 
 ## What is not automated
 

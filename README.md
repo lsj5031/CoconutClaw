@@ -294,31 +294,22 @@ owns cancellation and reconciliation, and delivers results.
   without an export, so this is also the first-run state. The synthetic demo
   shows two runners and their saved reachability observations.
 
-  ![One runner in detail](docs/screenshots/02-node-detail.png)
+  ![Jobs, with one run unknown and one completed](docs/screenshots/02-jobs.png)
 
-  **One runner in detail.** Filtering to the runners that need attention leaves
-  one, with its saved check time, last recorded contact and full public ID.
+  **Jobs** next: a run the coordinator could not verify, and a finished one
+  whose message is still to be delivered. Each run names the runner that owns
+  it, so the page reads as one runner's work.
 
-  ![Jobs, with one run unknown and one completed](docs/screenshots/03-jobs.png)
-
-  **Jobs**: a run the coordinator could not verify, and a finished one whose
-  message is still to be delivered.
-
-  ![Routing, where new Telegram text tasks go](docs/screenshots/04-routing.png)
-
-  **Routing**: where new Telegram text tasks go, and why existing jobs keep
-  their assignment.
-
-  ![Schedules, one blocked and one finished](docs/screenshots/05-schedules.png)
+  ![Schedules, one blocked and one finished](docs/screenshots/03-schedules.png)
 
   **Schedules**: a blocked weekly schedule with its timing policies, and a
   finished one-off.
 
-  ![The companion on Nodes in the dark appearance](docs/screenshots/06-nodes-dark.png)
+  ![The companion on Nodes in the dark appearance](docs/screenshots/04-nodes-dark.png)
 
   The same fleet view at night.
 
-  All six pictures come from the app's own tests, on fixed demo data. Run
+  All four pictures come from the app's own tests, on fixed demo data. Run
   `desktop/scripts/visual.sh` to take them again.
   [Screenshots and how to make them](docs/screenshots/README.md)
 

@@ -2,7 +2,7 @@
 # The README's screenshots, taken by the app itself on the real window.
 #
 #   desktop/scripts/visual.sh              # the whole set, in README order
-#   desktop/scripts/visual.sh 03-jobs      # one flow (a file name in test/.visual)
+#   desktop/scripts/visual.sh 02-jobs      # one flow (a file name in test/.visual)
 #
 # Each flow opens the app on the Windows window with
 # `nsh test test/.visual/<flow>.test.tsx --target windows`, so the flow picks its
@@ -17,7 +17,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-FLOWS=(01-nodes 02-node-detail 03-jobs 04-routing 05-schedules 06-nodes-dark)
+FLOWS=(01-nodes 02-jobs 03-schedules 04-nodes-dark)
 if [ $# -gt 0 ]; then FLOWS=("$@"); fi
 
 OUT=../docs/screenshots

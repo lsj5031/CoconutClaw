@@ -6,8 +6,7 @@
 // Windows window with `nsh test test/.visual/<flow>.test.tsx --target windows`.
 //
 // One file per picture, and the file's name is the picture's name, so the set
-// reads in the README's order: 01-nodes, 02-node-detail, 03-jobs, 04-routing,
-// 05-schedules, 06-nodes-dark.
+// reads in the README's order: 01-nodes, 02-jobs, 03-schedules, 04-nodes-dark.
 //
 // Every picture is the full window at 1440 x 900 points: 2880 x 1800 pixels at
 // this machine's 2x scale.
