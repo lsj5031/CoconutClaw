@@ -1028,6 +1028,56 @@ fn long_reply_document_fallback_respects_telegram_limit() {
 }
 
 #[test]
+fn emoji_reply_that_fits_the_character_count_is_still_too_long_for_telegram() {
+    // 3000 emoji: 3000 characters, but 6000 UTF-16 units, which is how Telegram
+    // measures a message. Counting characters sends it as text and Telegram
+    // rejects it, so the reply is lost.
+    let text = "🔥".repeat(3000);
+    assert!(
+        should_send_reply_as_document(&text),
+        "a reply of 3000 emoji is 6000 UTF-16 units, so it must be sent as a document"
+    );
+}
+
+#[test]
+fn emoji_split_keeps_every_emoji_whole_and_inside_the_limit() {
+    // No newlines, so the splitter must cut inside one long line. 3000 emoji are
+    // 6000 UTF-16 units, more than one Telegram message holds.
+    let text = "🔥".repeat(3000);
+    let max = 4096;
+    let chunks = split_text_chunks(&text, max, TelegramParseMode::Off);
+    assert!(
+        chunks.len() > 1,
+        "a reply this long must be split to fit one message"
+    );
+
+    let mut seen = String::new();
+    for chunk in &chunks {
+        // A Rust String cannot hold half a surrogate pair, so the risk is a cut
+        // that drops or reorders text. Every chunk must also stay inside the
+        // measure Telegram uses.
+        assert!(
+            chunk.encode_utf16().count() <= max,
+            "a chunk holds {} UTF-16 units, over the {max} Telegram allows",
+            chunk.encode_utf16().count()
+        );
+        assert!(
+            !chunk.contains('\u{FFFD}'),
+            "a chunk contains a broken character: {chunk:?}"
+        );
+        seen.push_str(chunk);
+    }
+
+    let mut remaining = seen.chars();
+    for ch in text.chars() {
+        assert!(
+            remaining.any(|c| c == ch),
+            "the split dropped or reordered part of the reply"
+        );
+    }
+}
+
+#[test]
 fn render_markdown_v2_escapes_backticks() {
     let text = "*标题* and `main.rs`";
     let rendered = render_markdown_v2_reply(text);

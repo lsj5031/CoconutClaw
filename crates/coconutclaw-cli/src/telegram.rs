@@ -26,6 +26,14 @@ use crate::util::value_to_string;
 
 pub(crate) const TELEGRAM_TEXT_CHAR_LIMIT: usize = 4096;
 
+/// Telegram measures a message in UTF-16 code units, not characters: a character
+/// outside the Basic Multilingual Plane (most emoji) is two units. A length
+/// check that counts characters lets a reply Telegram will reject look fine, so
+/// every check and split uses this measure instead.
+pub(crate) fn telegram_units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 pub(crate) enum RichSendOutcome {
     Sent,
     Rejected,
@@ -719,7 +727,7 @@ pub(crate) fn send_or_edit_text(
 
 #[cfg(test)]
 pub(crate) fn should_send_reply_as_document(text: &str) -> bool {
-    text.chars().count() > TELEGRAM_TEXT_CHAR_LIMIT
+    telegram_units(text) > TELEGRAM_TEXT_CHAR_LIMIT
 }
 
 pub(crate) fn send_markdown_reply_document(
@@ -770,7 +778,7 @@ pub(crate) fn split_text_chunks(
     if text.is_empty() {
         return Vec::new();
     }
-    if text.chars().count() <= max_chars {
+    if telegram_units(text) <= max_chars {
         return vec![text.to_string()];
     }
 
@@ -837,22 +845,41 @@ fn split_format_aware(text: &str, max_chars: usize, parse_mode: TelegramParseMod
             None => String::new(),
         };
 
-        let prefix_len = prefix.chars().count();
-        let remaining_len = remaining.chars().count();
+        let prefix_units = telegram_units(&prefix);
+        let remaining_units = telegram_units(remaining);
 
-        if prefix_len + remaining_len <= max_chars.saturating_sub(INDICATOR_RESERVE) {
+        if prefix_units + remaining_units <= max_chars.saturating_sub(INDICATOR_RESERVE) {
             chunks.push(prefix + remaining);
             break;
         }
 
         let overhead = INDICATOR_RESERVE
-            .saturating_add(prefix_len)
-            .saturating_add(fence_close.chars().count());
+            .saturating_add(prefix_units)
+            .saturating_add(telegram_units(fence_close));
         let headroom = max_chars.saturating_sub(overhead).max(1);
 
-        // Collect exactly `headroom` chars as the candidate region.
-        let region: String = remaining.chars().take(headroom).collect();
-        let region_char_len = region.chars().count();
+        // Collect whole chars while they fit in `headroom` UTF-16 units, so a
+        // cut can never land inside an emoji.
+        let mut region = String::new();
+        let mut region_units = 0usize;
+        let mut region_char_len = 0usize;
+        for ch in remaining.chars() {
+            let next = region_units + ch.len_utf16();
+            if next > headroom {
+                break;
+            }
+            region_units = next;
+            region_char_len += 1;
+            region.push(ch);
+        }
+        if region.is_empty() {
+            // One char is wider than the headroom (a tiny max): take it whole so
+            // the loop still moves forward and never splits it.
+            if let Some(ch) = remaining.chars().next() {
+                region_char_len = 1;
+                region.push(ch);
+            }
+        }
 
         // find_split_point returns a *char index* within `region`.
         let split_at = find_split_point_chars(&region, region_char_len, is_md);
@@ -1020,7 +1047,7 @@ fn split_plain(text: &str, max_chars: usize) -> Vec<String> {
     let mut current = String::new();
 
     for line in text.split('\n') {
-        let line_len = line.chars().count();
+        let line_len = telegram_units(line);
         if line_len > effective_max {
             if !current.is_empty() {
                 chunks.push(current);
@@ -1029,7 +1056,21 @@ fn split_plain(text: &str, max_chars: usize) -> Vec<String> {
             let chars: Vec<char> = line.chars().collect();
             let mut start = 0usize;
             while start < chars.len() {
-                let end = (start + effective_max).min(chars.len());
+                // Take whole chars until the next one would pass the unit budget.
+                let mut end = start;
+                let mut units = 0usize;
+                while end < chars.len() {
+                    let next = units + chars[end].len_utf16();
+                    if next > effective_max {
+                        break;
+                    }
+                    units = next;
+                    end += 1;
+                }
+                if end == start {
+                    // A single char wider than the budget still goes out whole.
+                    end = start + 1;
+                }
                 chunks.push(chars[start..end].iter().collect());
                 start = end;
             }
@@ -1037,7 +1078,7 @@ fn split_plain(text: &str, max_chars: usize) -> Vec<String> {
         }
 
         let sep = if current.is_empty() { 0 } else { 1 };
-        if current.chars().count() + sep + line_len > effective_max {
+        if telegram_units(&current) + sep + line_len > effective_max {
             if !current.is_empty() {
                 chunks.push(current);
             }
