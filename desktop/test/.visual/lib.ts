@@ -5,8 +5,12 @@
 // headless and needs no window. `scripts/visual.sh` drives each file on the real
 // Windows window with `nsh test test/.visual/<flow>.test.tsx --target windows`.
 //
+// One file per picture, and the file's name is the picture's name, so the set
+// reads in the README's order: 01-nodes, 02-node-detail, 03-jobs, 04-routing,
+// 05-schedules, 06-nodes-dark.
+//
 // Every picture is the full window at 1440 x 900 points: 2880 x 1800 pixels at
-// this machine's 2x scale, the size of the README's hand shots.
+// this machine's 2x scale.
 import { open } from "nsh/test";
 
 export type App = Awaited<ReturnType<typeof open>>;
@@ -17,23 +21,9 @@ export const SHOTS = "../docs/screenshots";
 export const WIDTH = 1440;
 export const HEIGHT = 900;
 
-/** The card the review flow shows: a fixture, not an enrolled node. */
-export const CARD = {
-  version: 1,
-  role: "coordinator",
-  id: "ab".repeat(32),
-  address: "[2001:db8::10]:49731",
-  revision: "cd".repeat(20),
-};
-
-/** The card as the picker hands it over: its bytes, not a file on this machine. */
-export function cardFile() {
-  return [{ name: "public-card.json", data: Uint8Array.from(JSON.stringify(CARD), (char) => char.charCodeAt(0)) }];
-}
-
 /**
- * The window the README shows: the synthetic demo, on Nodes, nothing left open.
- * The dark appearance comes from `App.dark.tsx`, the entry that sets it.
+ * The window every flow starts from: the synthetic demo, on Nodes, nothing left
+ * open. The dark appearance comes from `App.dark.tsx`, the entry that sets it.
  */
 export async function openApp(
   entry: "../../App.tsx" | "../../App.dark.tsx" = "../../App.tsx",

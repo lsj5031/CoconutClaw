@@ -288,16 +288,37 @@ owns cancellation and reconciliation, and delivers results.
   [Desktop startup and rollout gates](docs/desktop/README.md) ·
   [Package validation](docs/desktop/validation.md)
 
-  ![The companion on Nodes in the light appearance](docs/screenshots/apple-light.png)
+  ![The companion on Nodes: the fleet at a glance](docs/screenshots/01-nodes.png)
 
-  **Nodes** in the light appearance, opened without an export: the synthetic
-  demo, with two runners and their saved reachability observations.
+  **Nodes** first: the fleet at a glance, in the light appearance and opened
+  without an export, so this is also the first-run state. The synthetic demo
+  shows two runners and their saved reachability observations.
 
-  ![The companion on Nodes in the dark appearance](docs/screenshots/apple-dark.png)
+  ![One runner in detail](docs/screenshots/02-node-detail.png)
 
-  The same page in the dark appearance.
+  **One runner in detail.** Filtering to the runners that need attention leaves
+  one, with its saved check time, last recorded contact and full public ID.
 
-  Both pictures come from the app's own tests. Run
+  ![Jobs, with one run unknown and one completed](docs/screenshots/03-jobs.png)
+
+  **Jobs**: a run the coordinator could not verify, and a finished one whose
+  message is still to be delivered.
+
+  ![Routing, where new Telegram text tasks go](docs/screenshots/04-routing.png)
+
+  **Routing**: where new Telegram text tasks go, and why existing jobs keep
+  their assignment.
+
+  ![Schedules, one blocked and one finished](docs/screenshots/05-schedules.png)
+
+  **Schedules**: a blocked weekly schedule with its timing policies, and a
+  finished one-off.
+
+  ![The companion on Nodes in the dark appearance](docs/screenshots/06-nodes-dark.png)
+
+  The same fleet view at night.
+
+  All six pictures come from the app's own tests, on fixed demo data. Run
   `desktop/scripts/visual.sh` to take them again.
   [Screenshots and how to make them](docs/screenshots/README.md)
 
