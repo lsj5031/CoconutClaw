@@ -17,6 +17,8 @@ Both keep signed starts and neither retries an `Unknown` result.
 cargo build --release -p coconutclaw --locked
 ```
 
+Prebuilt binaries for macOS, Linux and Windows are on the [releases page](https://github.com/lsj5031/CoconutClaw/releases).
+
 ## Machines: one Worker, many machines
 
 The Worker is one thin layer. It receives Telegram updates, holds the list of
