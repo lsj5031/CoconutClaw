@@ -19,6 +19,8 @@ cargo build --release -p coconutclaw --locked
 
 Prebuilt binaries for macOS, Linux and Windows are on the [releases page](https://github.com/lsj5031/CoconutClaw/releases).
 
+Then follow [Standalone polling](#standalone-polling-on-linux-or-macos) to create your bot, set the config and start it.
+
 ## Machines: one Worker, many machines
 
 The Worker is one thin layer. It receives Telegram updates, holds the list of
