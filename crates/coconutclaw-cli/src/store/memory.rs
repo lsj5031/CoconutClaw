@@ -96,27 +96,7 @@ impl Store {
 
     pub(crate) fn initialize_memory(&self) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        let migrate = tx
-            .prepare("PRAGMA table_info(memory_records)")?
-            .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, bool>(3)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .iter()
-            .any(|(name, not_null)| name == "source_turn" && *not_null);
-        if migrate {
-            tx.execute_batch(include_str!("../../../../sql/memory-import-migration.sql"))?;
-        }
         tx.execute_batch(include_str!("../../../../sql/memory.sql"))?;
-        if migrate {
-            tx.execute_batch(
-                "INSERT INTO memory_records(id,scope,source_turn,proposal_index,curated,content)
-                   SELECT id,scope,source_turn,proposal_index,curated,content FROM saved_records;
-                 INSERT INTO memory_active SELECT * FROM saved_active;
-                 INSERT INTO memory_history SELECT * FROM saved_history;
-                 INSERT INTO memory_command_receipts SELECT * FROM saved_receipts;
-                 DROP TABLE saved_records; DROP TABLE saved_active;
-                 DROP TABLE saved_history; DROP TABLE saved_receipts;",
-            )?;
-        }
         tx.commit()?;
         Ok(())
     }
@@ -174,19 +154,6 @@ impl Store {
         Ok(stmt
             .query_map(params![terms.join(" OR "), scope], memory_match)?
             .collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Reuse coordinator lookup, but only export fact content, never source
-    /// identifiers, paths, or command/display text. The caller bounds the
-    /// complete signed prompt and reads both queries in the reservation snapshot.
-    pub(crate) fn remote_memory(&self, scope: &str, query: &str) -> Result<Vec<String>> {
-        let mut matches = self.curated_matches(scope)?;
-        for m in self.recall_matches(scope, query)? {
-            if !matches.iter().any(|candidate| candidate.id == m.id) {
-                matches.push(m);
-            }
-        }
-        Ok(matches.into_iter().map(|m| m.content).collect())
     }
 
     fn list_memory(&self, scope: &str, before: i64) -> Result<String> {

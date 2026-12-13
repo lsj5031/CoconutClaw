@@ -7,14 +7,11 @@ mod approval;
 mod cancel;
 mod commands;
 mod context;
-mod cutover;
 mod delivery;
 mod loops;
+mod machine;
 mod markers;
-mod memory_import;
-mod nodes;
 mod recovery;
-mod runner_wire;
 mod scheduler;
 mod scheduling;
 mod service;
@@ -57,24 +54,14 @@ enum Commands {
     Once(TurnArgs),
     /// Listen for Telegram requests and scheduled tasks.
     Run(TurnArgs),
-    /// Seal a frozen coordinator after verifying remote launch authority is spent.
-    SealLegacyCutover,
-    /// Transfer frozen legacy state between offline cutover stores.
-    LegacyCutover(cutover::Args),
     /// Check local setup without contacting Telegram or Codex.
     Doctor(DoctorArgs),
     /// Manage the background service for this user.
     Service(ServiceArgs),
-    /// Import explicitly selected local OpenClaw files.
-    ImportOpenclaw(memory_import::ImportArgs),
     /// Create and manage scheduled tasks.
     Schedule(commands::schedule::ScheduleArgs),
-    /// Pair execution nodes, inspect saved checks and recover run evidence.
-    Nodes(nodes::Args),
-    /// Export a read-only snapshot for the desktop companion.
-    Desktop(nodes::desktop::Args),
-    /// Open the companion with controls for one existing local runner.
-    DesktopHost(nodes::desktop_host::Args),
+    /// Join this machine to a Worker and run the tasks it sends.
+    Machine(machine::Args),
 }
 
 #[derive(Args, Debug, Clone)]
@@ -118,45 +105,19 @@ fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    if let Commands::LegacyCutover(args) = &cli.command {
-        return cutover::run(args);
-    }
-    if let Commands::Desktop(args) = &cli.command {
-        return nodes::desktop::run(args);
-    }
-    if let Commands::DesktopHost(args) = &cli.command {
-        return nodes::desktop_host::run(cli.data_dir.as_deref(), args);
-    }
     let overrides = CliOverrides {
         data_dir: cli.data_dir.clone(),
     };
-    if let Commands::Nodes(args) = &cli.command {
-        nodes::preflight_root(args, overrides.data_dir.as_deref())?;
-    }
 
+    if let Commands::Machine(args) = &cli.command {
+        return machine::run(&overrides, args);
+    }
     if let Commands::Doctor(args) = &cli.command {
         let cfg = coconutclaw_config::preview_runtime_config(&overrides)?;
         return commands::run_doctor(&cfg, args);
     }
-    if let Commands::ImportOpenclaw(args) = &cli.command {
-        let cfg = coconutclaw_config::preview_runtime_config(&overrides)?;
-        return memory_import::run(&cfg, args);
-    }
-    #[cfg(not(windows))]
-    let cfg = if matches!(&cli.command, Commands::Nodes(args) if args.existing_layout()) {
-        coconutclaw_config::preview_runtime_config(&overrides)?
-    } else {
-        coconutclaw_config::load_runtime_config(&overrides)?
-    };
-    #[cfg(windows)]
-    let cfg = nodes::load_checked(&overrides, &cli.command)?;
+    let cfg = coconutclaw_config::load_runtime_config(&overrides)?;
     let command = cli.command;
-    if let Commands::Nodes(args) = &command {
-        return nodes::run(&cfg, args);
-    }
-    if matches!(&command, Commands::Run(_) | Commands::Once(_)) {
-        nodes::require_coordinator(&cfg)?;
-    }
 
     // Administrative calendar edits use SQLite transactions, not execution
     // ownership. They must remain available while the single core is running.
@@ -171,11 +132,6 @@ fn main() -> Result<()> {
     if let Commands::Service(args) = &command {
         return service::run_service(&cfg, &overrides, args.clone());
     }
-    if matches!(command, Commands::SealLegacyCutover) {
-        Store::seal_legacy_cutover(&cfg)?;
-        println!("Legacy executor seal verified.");
-        return Ok(());
-    }
 
     let _instance_lock = cfg.acquire_instance_lock()?;
     let mut store = Store::open(&cfg)?;
@@ -183,17 +139,10 @@ fn main() -> Result<()> {
     match command {
         Commands::Once(args) => commands::run_once(&cfg, &mut store, &args),
         Commands::Run(args) => commands::run_run(&cfg, &mut store, &args),
-        Commands::SealLegacyCutover => unreachable!("cutover seal checks execution ownership"),
-        Commands::LegacyCutover(_) => unreachable!("offline cutover bypasses runtime setup"),
         Commands::Doctor(_) => unreachable!("doctor handled before layout/lock/store setup"),
         Commands::Service(_) => unreachable!("service command handled before lock/store setup"),
-        Commands::ImportOpenclaw(_) => unreachable!("import handled before store setup"),
         Commands::Schedule(_) => unreachable!("calendar command handled before execution lock"),
-        Commands::Nodes(_) => unreachable!("nodes handled before execution lock"),
-        Commands::Desktop(_) => unreachable!("desktop handled before config and store setup"),
-        Commands::DesktopHost(_) => {
-            unreachable!("desktop host handled before config and store setup")
-        }
+        Commands::Machine(_) => unreachable!("machine commands run without the local runtime"),
     }
 }
 #[cfg(test)]

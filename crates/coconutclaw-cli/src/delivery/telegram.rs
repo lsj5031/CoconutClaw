@@ -236,9 +236,7 @@ fn deliver_text(
             crate::telegram::RichSendOutcome::Sent => {
                 state.mark_telegram_op("telegram:text");
                 persist_delivery_state(store, request.task_id, state)?;
-                if let Some(message_id) = request.progress_message_id
-                    && !store.legacy_admission_frozen()?
-                {
+                if let Some(message_id) = request.progress_message_id {
                     let _ = telegram_delete_message(client, cfg, chat_id, message_id);
                 }
                 return Ok(true);
@@ -288,9 +286,7 @@ fn deliver_text(
             Ok(true) => {
                 state.mark_telegram_op("telegram:text");
                 persist_delivery_state(store, request.task_id, state)?;
-                if let Some(message_id) = request.progress_message_id
-                    && !store.legacy_admission_frozen()?
-                {
+                if let Some(message_id) = request.progress_message_id {
                     let _ = telegram_delete_message(client, cfg, chat_id, message_id);
                 }
                 return Ok(true);

@@ -1,12 +1,12 @@
 # Retained runtime
 
-The CLI has seven commands: `run`, `once`, `service`, `doctor`,
-`import-openclaw`, `schedule`, and `nodes`. One locked data directory owns
-Telegram update ordering and execution. Explicit `import-openclaw` is an offline
-memory import, not an automatic legacy projection. `schedule` edits the durable
-calendar through SQLite transactions without taking the execution lock, so it
-can be used while the core runs. `nodes` manages paired native execution nodes;
-only the coordinator polls Telegram.
+The CLI has six commands: `run`, `once`, `service`, `doctor`, `schedule`, and
+`machine`. One locked data directory owns Telegram update ordering and
+execution. `schedule` edits the durable calendar through SQLite transactions
+without taking the execution lock, so it can be used while the core runs.
+`machine join` and `machine start` are the Worker mode and need no local
+Telegram polling. Standalone `run` is the mode where this computer polls
+Telegram itself.
 
 Telegram polling accepts configured chats and downloads image/document/video
 attachments. Ordered chat lanes execute Codex through the existing subprocess
@@ -19,17 +19,15 @@ Delegated jobs receive their prompt, not the parent transcript or automatic
 attachment inheritance. Pass durable artifact paths explicitly only for jobs
 executing on the same host.
 
-## Paired execution
+## Worker mode
 
-The coordinator freezes the conversation/topic's runner choice at task
-admission, including for scheduled occurrences. Before contacting the runner it
-commits the signed assignment and remote run reservation. The runner commits a
-separate local claim and signed Start before launching a fresh Codex session.
-The coordinator verifies signed results, applies them to the original run and
-delivers through the same outbox. Assignment is not proof of invocation.
-Unavailable or interrupted execution does not fall back to local work or retry
-automatically. See [paired nodes](production-nodes.md) and the
-[dated fleet evidence](fleet-verification.md).
+A machine sends one short code from `machine join` to the bot. The Worker keeps
+the machine list, the join codes and one record per task. A task names a machine;
+the Worker signs a start grant and hands the task out once. The machine checks
+the signature and the prompt hash, runs Codex in its own workspace and posts the
+reply, which the Worker sends to the same chat and topic. An offline machine gets
+a plain answer and nothing is queued. A task that never gets a confirmed reply
+stays `running` and is not run again. See [Machines](machines.md).
 
 For an eligible text task, the assignment can include bounded approved facts
 from the exact Telegram topic. Fact selection and assignment commit serialize

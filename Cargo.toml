@@ -3,7 +3,6 @@ members = [
   "crates/coconutclaw-config",
   "crates/coconutclaw-provider",
   "crates/coconutclaw-cli",
-  "crates/coconutclaw-sync",
   "crates/coconutclaw-telegram",
   "crates/coconutclaw-gateway",
 ]

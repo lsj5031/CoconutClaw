@@ -1,11 +1,8 @@
-pub mod executor_wire;
+//! The one cloud piece: Telegram in, machine out.
+pub mod commands;
+pub mod protocol;
+pub mod registry;
 
-#[cfg(target_arch = "wasm32")]
-mod ledger;
-#[cfg(target_arch = "wasm32")]
-mod protocol;
-#[cfg(target_arch = "wasm32")]
-mod runtime_authority;
 #[cfg(target_arch = "wasm32")]
 mod worker_app;
 

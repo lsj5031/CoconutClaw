@@ -30,9 +30,6 @@ fn outbox_fixture(cfg: &RuntimeConfig, name: &str) -> PathBuf {
 #[path = "effect_boundary_tests.rs"]
 mod effect_boundaries;
 
-#[path = "phase0_tests.rs"]
-mod phase0;
-
 #[path = "topics_rich_tests.rs"]
 mod topics_rich;
 
@@ -47,9 +44,6 @@ mod reconciliation;
 
 #[path = "context_notification_tests.rs"]
 mod context_notifications;
-
-#[path = "legacy_cutover_tests.rs"]
-mod legacy_cutover;
 
 fn graph_admit(store: &Store, session: &str, key: &str) -> (i64, TaskRequest) {
     let mut request = make_stdout_request(SessionKey::from_id(session.into()), key);

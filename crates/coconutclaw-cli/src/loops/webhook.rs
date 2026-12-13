@@ -144,9 +144,6 @@ pub(crate) fn drain_telegram_ingress(
 /// Called by the existing bounded dispatcher under its delivery owner lock.
 /// Cached ProcessOutcome.output is diagnostic data, not permission to resend.
 pub(crate) fn deliver_telegram_acks(cfg: &RuntimeConfig, store: &Store) -> Result<()> {
-    if store.legacy_admission_frozen()? {
-        return Ok(());
-    }
     // Finish the bounded read before HTTP or writes. A live row iterator keeps
     // a WAL snapshot that cannot be promoted after another task commits.
     let candidates = {
@@ -542,8 +539,7 @@ pub(crate) fn process_webhook_line(
                     && !store.turn_exists_for_update_id(&id)?
                 {
                     let reserved = store.conn.execute(
-                        "UPDATE telegram_ingress SET progress_state='sending' WHERE seq=?1
-                         AND NOT EXISTS(SELECT 1 FROM legacy_admission_freeze)",
+                        "UPDATE telegram_ingress SET progress_state='sending' WHERE seq=?1",
                         [seq],
                     )? == 1;
                     if reserved {

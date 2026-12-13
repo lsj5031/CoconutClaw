@@ -1,1427 +1,451 @@
-use std::cell::{Cell, OnceCell};
-use std::num::NonZeroU32;
-use std::time::Duration;
-
-use coconutclaw_telegram::{PrivateRoute, private_route};
-use futures_util::{
-    StreamExt,
-    future::{Either, select},
-};
+//! Request glue: Telegram in, machine in, Telegram out. No state machines.
 use serde_json::{Value, json};
-use subtle::ConstantTimeEq;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use worker::*;
 
-use crate::executor_wire::{self, Event, Evidence, evidence_bytes_for, request_bytes};
-use crate::ledger::{
-    Delivery, DirectGeneration, Execution, Ledger, LocalAuthority, Receipt, Reply, ScheduleInput,
-    conflict,
-};
-use crate::protocol::{
-    Agent, BODY_LIMIT, Command, Device, Fixture, INSTANCE, PLACEMENT_INSTANCE, Phase,
-    PlacementAliases, TelegramTask, telegram_input, valid_text,
-};
-use crate::runtime_authority::{Authority, Pin, Runner, nonce};
+use crate::commands::{self, Command};
+use crate::protocol::{JoinRequest, PollRequest, ResultRequest};
+use crate::registry::{CODE_MS, Registry};
+
+const START_DOMAIN: &str = "cc-start-v1";
+const GRANT_MS: i64 = 120_000;
+const BODY_LIMIT: usize = 8 * 1024;
+const TEXT_LIMIT: usize = 3_800;
 
 #[wasm_bindgen(inline_js = "
-export async function verify(key, signature, message) {
-    const signatureCopy = signature.slice();
-    const messageCopy = message.slice();
-    const publicKey = await crypto.subtle.importKey('raw', key, 'Ed25519', false, ['verify']);
-    return crypto.subtle.verify('Ed25519', publicKey, signatureCopy, messageCopy);
+const PREFIX = [0x30,0x2e,0x02,0x01,0x00,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x04,0x22,0x04,0x20];
+async function seedKey(seed) {
+    const pkcs8 = new Uint8Array(16 + seed.length);
+    pkcs8.set(PREFIX);
+    pkcs8.set(seed, 16);
+    return crypto.subtle.importKey('pkcs8', pkcs8, 'Ed25519', true, ['sign']);
 }
-export async function mockSend(body) {
-    return fetch('https://telegram.invalid/sendMessage', {
-        method: 'POST', body, headers: { 'content-type': 'application/json' },
-        redirect: 'manual', signal: AbortSignal.timeout(1500)
-    });
+export async function signSeed(seed, message) {
+    const key = await seedKey(seed);
+    return new Uint8Array(await crypto.subtle.sign('Ed25519', key, message));
+}
+export async function publicFromSeed(seed) {
+    const key = await seedKey(seed);
+    const jwk = await crypto.subtle.exportKey('jwk', key);
+    let text = jwk.x.replace(/-/g, '+').replace(/_/g, '/');
+    text += '='.repeat((4 - text.length % 4) % 4);
+    const raw = atob(text);
+    let out = '';
+    for (const character of raw) out += character.charCodeAt(0).toString(16).padStart(2, '0');
+    return out;
+}
+export async function verifyRaw(key, signature, message) {
+    const publicKey = await crypto.subtle.importKey('raw', key, 'Ed25519', false, ['verify']);
+    return crypto.subtle.verify('Ed25519', publicKey, signature.slice(), message.slice());
 }
 ")]
 extern "C" {
-    fn verify(key: &[u8], signature: &[u8], message: &[u8]) -> js_sys::Promise;
-    #[wasm_bindgen(js_name = mockSend)]
-    fn mock_send(body: &str) -> js_sys::Promise;
+    #[wasm_bindgen(js_name = signSeed)]
+    fn sign_seed(seed: &[u8], message: &[u8]) -> js_sys::Promise;
+    #[wasm_bindgen(js_name = publicFromSeed)]
+    fn public_from_seed(seed: &[u8]) -> js_sys::Promise;
+    #[wasm_bindgen(js_name = verifyRaw)]
+    fn verify_raw(key: &[u8], signature: &[u8], message: &[u8]) -> js_sys::Promise;
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum LocalPhase {
-    Protocol,
-    Placement,
-    Executor,
-    Pilot,
-    Cutover,
-    Production,
-    EnrolledPlacement,
-    PairedPlacement,
-}
-
-const RUNNER_PRESENCE_MS: i64 = 15_000;
-const PILOT_INSTANCE: &str = "hosted-synthetic-pilot";
-const PRODUCTION_INSTANCE: &str = "bigfur-production";
-const PRODUCTION_HOST: &str = "bigfur.liu.nz";
-const PRODUCTION_IDENTITY: &str = "/v1/production/identity";
-const PRODUCTION_INGRESS_HANDOFF: &str = "/v1/production/ingress-handoff";
-const PILOT_UPDATE: i64 = 23001;
-const PILOT_TASK: &str = "telegram:23001";
-const PILOT_TOPIC: i32 = 37;
-const PILOT_PROMPT: &str = "synthetic pilot";
-const PILOT_RESULT: &str = "pilot: SYNTHETIC PILOT";
-
-fn production_object_name(generation: NonZeroU32) -> String {
-    if generation.get() == 1 {
-        PRODUCTION_INSTANCE.to_owned()
-    } else {
-        format!("{PRODUCTION_INSTANCE}:{generation}")
-    }
-}
-
-impl LocalPhase {
-    fn from_env(env: &Env) -> Option<Self> {
-        match env.var("PHASE").ok()?.to_string().as_str() {
-            "phase1-local" => Some(Self::Protocol),
-            "phase1-placement-local" => Some(Self::Placement),
-            "phase2-local" => Some(Self::Executor),
-            "phase2-pilot" => Some(Self::Pilot),
-            "phase2-cutover" => Some(Self::Cutover),
-            "phase2-production" => Some(Self::Production),
-            "phase2-placement-local" => Some(Self::EnrolledPlacement),
-            "phase2-pairing-local" => Some(Self::PairedPlacement),
-            _ => None,
-        }
-    }
-
-    fn instance(self) -> &'static str {
-        match self {
-            Self::Protocol => INSTANCE,
-            Self::Placement => PLACEMENT_INSTANCE,
-            Self::Executor => executor_wire::INSTANCE,
-            Self::Pilot | Self::Cutover => PILOT_INSTANCE,
-            Self::Production => PRODUCTION_INSTANCE,
-            Self::EnrolledPlacement => "enrolled-placement-fixture",
-            Self::PairedPlacement => "paired-placement-fixture",
-        }
-    }
-
-    fn object_name(self, env: &Env) -> Option<String> {
-        match self {
-            Self::Production => Some(production_object_name(Pin::read(env)?.generation)),
-            Self::EnrolledPlacement | Self::PairedPlacement => Some(format!(
-                "{}:{}",
-                self.instance(),
-                Pin::read(env)?.generation
-            )),
-            _ => Some(self.instance().to_owned()),
-        }
-    }
-
-    fn executor(self) -> bool {
-        matches!(
-            self,
-            Self::Executor
-                | Self::Pilot
-                | Self::Cutover
-                | Self::Production
-                | Self::EnrolledPlacement
-                | Self::PairedPlacement
-        )
-    }
-
-    fn controlled(self) -> bool {
-        self == Self::Cutover || self.direct()
-    }
-
-    fn direct(self) -> bool {
-        matches!(
-            self,
-            Self::Production | Self::EnrolledPlacement | Self::PairedPlacement
-        )
-    }
-
-    fn authority_pin(self, env: &Env) -> std::result::Result<Option<NonZeroU32>, Reply> {
-        if self != Self::Executor {
-            return Ok(None);
-        }
-        env.var("LOCAL_GENERATION")
-            .ok()
-            .and_then(|var| var.to_string().parse().ok())
-            .map(Some)
-            .ok_or_else(inactive_generation)
-    }
-}
-
-struct TelegramScope {
-    chat: i64,
-    thread: i32,
-}
-
-impl TelegramScope {
-    fn read(env: &Env) -> Option<Self> {
-        let scope = env.secret("PRODUCTION_TELEGRAM_SCOPE").ok()?.to_string();
-        let (chat, thread) = scope.split_once(':')?;
-        let chat = chat
-            .parse()
-            .ok()
-            .filter(|id| (1..(1_i64 << 52)).contains(id))?;
-        let thread = thread.parse().ok().filter(|id| *id > 0)?;
-        Some(Self { chat, thread })
-    }
-
-    fn text<'a>(&self, update: &'a Value) -> Option<&'a str> {
-        let message = update.get("message")?;
-        let route = private_route(message).ok()?;
-        let text = message["text"].as_str()?;
-        (message["chat"]["type"] == "private"
-            && route.chat_id == self.chat
-            && route.message_thread_id == Some(self.thread)
-            && message["from"]["id"].as_i64() == Some(self.chat)
-            && message["from"]["is_bot"] == false
-            && !text.trim_start().starts_with('/')
-            && valid_text(text))
-        .then_some(text)
-    }
-
-    fn generation(&self, pin: &Pin) -> DirectGeneration {
-        DirectGeneration {
-            generation: pin.generation.get(),
-            digest: pin.custody_digest.clone(),
-            chat_id: self.chat,
-            thread_id: self.thread,
-        }
-    }
-}
-
-fn authorized(req: &Request, env: &Env, header: &str, binding: &str) -> bool {
-    match (req.headers().get(header), env.var(binding)) {
-        (Ok(Some(actual)), Ok(expected)) => {
-            let expected = expected.to_string();
-            !expected.is_empty() && bool::from(actual.as_bytes().ct_eq(expected.as_bytes()))
-        }
-        _ => false,
-    }
-}
-
-pub(crate) fn now() -> i64 {
+fn now() -> i64 {
     js_sys::Date::now() as i64
 }
 
-fn unavailable() -> Result<Response> {
-    Reply::error(503, "unavailable").response()
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn inactive_generation() -> Reply {
-    Reply::error(503, "inactive_generation")
-}
-
-fn route(req: &Request, env: &Env) -> Result<Option<LocalPhase>> {
-    let Some(phase) = LocalPhase::from_env(env) else {
-        return Ok(None);
-    };
-    let url = req.url()?;
-    if req.method() != Method::Post || url.scheme() != "https" || url.query().is_some() {
-        return Ok(None);
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
     }
-    let valid = if phase.controlled() {
-        if phase == LocalPhase::Production {
-            if url.host_str() != Some(PRODUCTION_HOST) || url.port().is_some() {
-                return Ok(None);
-            }
-            if url.path() == PRODUCTION_IDENTITY {
-                return Ok(Some(phase));
-            }
-        }
-        let Some(pin) = Pin::read(env) else {
-            return Ok(None);
-        };
-        url.host_str() == Some(&pin.hostname)
-            && url.port().is_none()
-            && (matches!(url.path(), "/v1/telegram" | "/v1/agent" | "/v1/cancel")
-                || (pin.paired() && url.path() == "/v1/status")
-                || (phase == LocalPhase::Production && url.path() == PRODUCTION_INGRESS_HANDOFF))
-    } else if phase == LocalPhase::Pilot {
-        matches!(
-            url.path(),
-            "/v1/pilot/telegram" | "/v1/pilot/agent" | "/v1/pilot/fixture"
-        )
-    } else {
-        url.host_str() == Some("127.0.0.1")
-            && matches!(url.path(), "/v1/telegram" | "/v1/agent" | "/v1/fixture")
-    };
-    Ok(valid.then_some(phase))
+    (0..text.len() / 2)
+        .map(|index| u8::from_str_radix(text.get(index * 2..index * 2 + 2)?, 16).ok())
+        .collect()
+}
+
+fn answer(status: u16, value: Value) -> Response {
+    Response::from_json(&value)
+        .map(|response| response.with_status(status))
+        .unwrap_or_else(|_| Response::empty().unwrap().with_status(500))
+}
+
+fn problem(status: u16, code: &str) -> Response {
+    answer(status, json!({"error": code}))
 }
 
 #[event(fetch)]
 pub async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let Some(phase) = route(&req, &env)? else {
-        return Reply::error(404, "not_found").response();
-    };
-    if phase == LocalPhase::Production && req.path() == PRODUCTION_IDENTITY {
-        if !authorized(&req, &env, "x-cutover-operator", "CUTOVER_CANCEL_SECRET") {
-            return Reply::error(401, "unauthorized").response();
-        }
-        let generation = match req.headers().get("x-cutover-generation")? {
-            Some(value) => match value.parse() {
-                Ok(generation) => generation,
-                Err(_) => return bad_input().response(),
-            },
-            None => NonZeroU32::MIN,
-        };
-        let bots = env.durable_object("BOTS")?;
-        let object_id = bots.id_from_name(&production_object_name(generation))?;
-        return Reply::ok(json!({"objectId": object_id.to_string()})).response();
+    let path = req.path();
+    let known = path == "/v1/telegram" || path.starts_with("/v1/machine/");
+    if !known || req.method() != Method::Post {
+        return Ok(problem(404, "not_found"));
     }
-    if let Err(reply) = phase.authority_pin(&env) {
-        return reply.response();
-    }
-    match forward(req, env, phase).await {
-        Ok(response) => Ok(response),
-        Err(_) => unavailable(),
-    }
-}
-
-async fn forward(req: Request, env: Env, phase: LocalPhase) -> Result<Response> {
-    let Some(name) = phase.object_name(&env) else {
-        return inactive_generation().response();
-    };
-    env.durable_object("BOTS")?
-        .get_by_name(&name)?
+    env.durable_object("MACHINES")?
+        .get_by_name("coconutclaw")?
         .fetch_with_request(req)
         .await
 }
 
 #[durable_object]
-pub struct BotLedger {
+pub struct Machines {
     state: State,
     env: Env,
-    initialized: OnceCell<()>,
-    incarnation: OnceCell<String>,
-    runner_seen: [Cell<Option<i64>>; 3],
 }
 
-impl DurableObject for BotLedger {
+impl DurableObject for Machines {
     fn new(state: State, env: Env) -> Self {
-        Self {
-            state,
-            env,
-            initialized: OnceCell::new(),
-            incarnation: OnceCell::new(),
-            runner_seen: Default::default(),
-        }
+        Self { state, env }
     }
 
-    async fn fetch(&self, req: Request) -> Result<Response> {
-        let Some(phase) = route(&req, &self.env)? else {
-            return Reply::error(404, "not_found").response();
-        };
-        let pin = match phase.authority_pin(&self.env) {
-            Ok(pin) => pin,
-            Err(reply) => return reply.response(),
-        };
-        if !self.routed_here(phase)? {
-            return Reply::error(404, "not_found").response();
-        }
-        let reply = if phase.direct() && req.path() == "/v1/telegram" {
-            self.handle_direct_telegram(req, phase).await
-        } else if phase == LocalPhase::Production && req.path() == PRODUCTION_INGRESS_HANDOFF {
-            self.freeze_production_ingress(req).await
-        } else if phase.controlled() {
-            self.handle_cutover(req, phase).await
-        } else {
-            self.handle(req, phase, pin).await
-        };
-        match reply {
-            Ok(reply) => reply.response(),
-            Err(_) => unavailable(),
-        }
-    }
-
-    async fn alarm(&self) -> Result<Response> {
-        let Some(phase) = LocalPhase::from_env(&self.env) else {
-            return Reply::ok(json!({})).response();
-        };
-        let Ok(pin) = phase.authority_pin(&self.env) else {
-            return Reply::ok(json!({})).response();
-        };
-        if !self.routed_here(phase)? {
-            return Reply::ok(json!({})).response();
-        }
+    async fn fetch(&self, mut req: Request) -> Result<Response> {
         let storage = self.state.storage();
-        let result = async {
-            if phase.controlled() {
-                return self.cutover_alarm(&storage, phase).await;
-            }
-            let ledger = self.ledger(&storage, phase, "alarm")?;
-            if let Some(pin) = pin
-                && (ledger.legacy_cutover_held()?
-                    || Self::local_authority(&ledger, pin)?
-                        .is_none_or(|authority| authority.active != 1))
-            {
-                return Ok(());
-            }
-            match phase {
-                LocalPhase::Protocol => {
-                    let (_, alarm) =
-                        ledger.transaction(&storage, || ledger.wake(&storage, now()))?;
-                    settle_alarm(alarm).await?;
-                    storage.sync().await
-                }
-                LocalPhase::Executor => self.deliver(&storage, &ledger, None, now()).await,
-                LocalPhase::Placement => Ok(()),
-                LocalPhase::Pilot => {
-                    let alarm = ledger
-                        .transaction(&storage, || ledger.deliver_synthetic(&storage, now()))?;
-                    settle_alarm(alarm).await?;
-                    storage.sync().await
-                }
-                LocalPhase::Cutover
-                | LocalPhase::Production
-                | LocalPhase::EnrolledPlacement
-                | LocalPhase::PairedPlacement => {
-                    unreachable!()
-                }
-            }
-        }
-        .await;
-        result.map_err(|_| worker::Error::from("alarm storage unavailable"))?;
-        Reply::ok(json!({})).response()
+        let mut registry: Registry = storage.get("state").await?.unwrap_or_default();
+        let path = req.path();
+        let response = match path.as_str() {
+            "/v1/telegram" => self.telegram(&mut registry, &mut req).await,
+            "/v1/machine/join" => self.join(&mut registry, &mut req).await,
+            _ => self.machine(&mut registry, &mut req, &path).await,
+        };
+        storage.put("state", &registry).await?;
+        response
     }
 }
 
-impl BotLedger {
-    fn routed_here(&self, phase: LocalPhase) -> Result<bool> {
-        let Some(name) = phase.object_name(&self.env) else {
-            return Ok(false);
+impl Machines {
+    async fn seed(&self) -> Option<Vec<u8>> {
+        let raw = self.env.secret("WORKER_SIGNING_KEY").ok()?.to_string();
+        unhex(&raw).filter(|seed| seed.len() == 32)
+    }
+
+    async fn sign(&self, message: &[u8]) -> Option<Vec<u8>> {
+        let seed = self.seed().await?;
+        let value = JsFuture::from(sign_seed(&seed, message)).await.ok()?;
+        Some(js_sys::Uint8Array::new(&value).to_vec())
+    }
+
+    async fn public_key(&self) -> Option<String> {
+        let seed = self.seed().await?;
+        let value = JsFuture::from(public_from_seed(&seed)).await.ok()?;
+        value.as_string()
+    }
+
+    fn owner(&self) -> i64 {
+        self.env
+            .secret("TELEGRAM_CHAT_ID")
+            .ok()
+            .and_then(|value| value.to_string().trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    async fn send(&self, chat: i64, thread: Option<i32>, text: &str) -> bool {
+        let Ok(token) = self.env.secret("TELEGRAM_BOT_TOKEN") else {
+            return false;
         };
-        let bots = self.env.durable_object("BOTS")?;
-        Ok(self.state.id() == bots.id_from_name(&name)?)
-    }
-
-    fn local_authority(ledger: &Ledger, pin: NonZeroU32) -> Result<Option<LocalAuthority>> {
-        let durable = ledger.local_authority()?;
-        Ok((pin.get() == durable.generation).then_some(durable))
-    }
-
-    fn ledger(&self, storage: &Storage, phase: LocalPhase, scope: &'static str) -> Result<Ledger> {
-        let measure = phase == LocalPhase::Executor
-            && self
-                .env
-                .var("LOCAL_SQL_METRICS")
-                .is_ok_and(|var| var.to_string() == "1");
-        let ledger = Ledger::new(storage, measure.then_some(scope));
-        if self.initialized.get().is_none() {
-            ledger.initialize()?;
-            if phase == LocalPhase::Pilot {
-                ledger.initialize_synthetic_delivery()?;
-            } else if matches!(phase, LocalPhase::Executor | LocalPhase::Cutover) {
-                ledger.initialize_local_cutover()?;
-            }
-            if phase == LocalPhase::Cutover {
-                ledger.initialize_cutover_custody()?;
-            }
-            self.initialized
-                .set(())
-                .map_err(|_| "storage already initialized")?;
+        let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+        let clipped: String = text.chars().take(TEXT_LIMIT).collect();
+        let mut body = json!({"chat_id": chat, "text": clipped});
+        if let Some(thread) = thread {
+            body["message_thread_id"] = json!(thread);
         }
-        Ok(ledger)
-    }
-
-    async fn deliver(
-        &self,
-        storage: &Storage,
-        ledger: &Ledger,
-        authority: Option<&Authority<'_>>,
-        at: i64,
-    ) -> Result<()> {
-        let (delivery, alarm) =
-            ledger.transaction(storage, || ledger.wake_delivery(storage, at))?;
-        settle_alarm(alarm).await?;
-        storage.sync().await?;
-        if let Some(delivery) = delivery {
-            let receipt = if let Some(authority) = authority {
-                authority.send(&delivery).await
-            } else {
-                Some(send_telegram(&delivery).await.unwrap_or(Receipt::Unknown))
-            };
-            if let Some(receipt) = receipt {
-                self.settle_delivery(storage, ledger, delivery, receipt)
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn settle_delivery(
-        &self,
-        storage: &Storage,
-        ledger: &Ledger,
-        delivery: Delivery,
-        receipt: Receipt,
-    ) -> Result<()> {
-        let alarm = ledger.transaction(storage, || {
-            ledger.settle_delivery(storage, delivery, receipt, now())
-        })?;
-        settle_alarm(alarm).await?;
-        storage.sync().await
-    }
-
-    fn cutover_authority(&self, runner: Option<Runner>) -> Option<Authority<'_>> {
-        let authority = Authority::read(&self.env, self.incarnation.get_or_init(nonce), runner)?;
-        (authority.pin().object_id == self.state.id().to_string()).then_some(authority)
-    }
-
-    async fn cutover_alarm(&self, storage: &Storage, phase: LocalPhase) -> Result<()> {
-        let Some(authority) = self.cutover_authority(None) else {
-            return Ok(());
+        let Ok(mut request) = Request::new(&url, Method::Post) else {
+            return false;
         };
-        let ledger = self.controlled_ledger(storage, phase)?;
-        if self
-            .attempt_floor(&ledger, phase, authority.pin())?
-            .is_none()
+        if request
+            .headers_mut()
+            .and_then(|headers| headers.set("content-type", "application/json"))
+            .is_err()
         {
-            return Ok(());
+            return false;
         }
-        let allowed = authority.delivery_allowed().await;
+        let request = request.with_body(body.to_string());
+        match request.send().await {
+            Ok(response) => response.status_code() == 200,
+            Err(_) => false,
+        }
+    }
+
+    async fn telegram(&self, registry: &mut Registry, req: &mut Request) -> Result<Response> {
+        let secret = self
+            .env
+            .secret("TELEGRAM_WEBHOOK_SECRET")
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let given = req
+            .headers()
+            .get("x-telegram-bot-api-secret-token")?
+            .unwrap_or_default();
+        if secret.is_empty() || given != secret {
+            return Ok(problem(401, "unauthorized"));
+        }
+        let bytes = req.bytes().await?;
+        let update: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if update.get("message").is_none() {
+            return Ok(answer(200, json!({"ok": true})));
+        }
+        let message = &update["message"];
+        let chat = message["chat"]["id"].as_i64().unwrap_or(0);
+        let from = message["from"]["id"].as_i64().unwrap_or(0);
+        let owner = self.owner();
+        if owner == 0 || chat != owner || from != owner {
+            // Not the owner: say nothing, so a stranger learns nothing.
+            return Ok(answer(200, json!({"ok": true})));
+        }
+        let topic = self
+            .env
+            .secret("TELEGRAM_TOPIC_ID")
+            .ok()
+            .and_then(|value| value.to_string().trim().parse::<i32>().ok());
+        let thread = message["message_thread_id"].as_i64().map(|id| id as i32);
+        if let Some(topic) = topic
+            && thread != Some(topic)
+        {
+            return Ok(answer(200, json!({"ok": true})));
+        }
+        let text = message["text"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return Ok(answer(200, json!({"ok": true})));
+        }
+        let reply = self.command(registry, &text, chat, thread).await;
+        self.send(chat, thread, &reply).await;
+        Ok(answer(200, json!({"ok": true})))
+    }
+
+    async fn command(
+        &self,
+        registry: &mut Registry,
+        text: &str,
+        chat: i64,
+        thread: Option<i32>,
+    ) -> String {
         let at = now();
-        if let Some(delivery) = ledger.expired_delivery(at)? {
-            let receipt = if matches!(allowed, Ok(true)) && authority.close_unsent(&delivery).await
-            {
-                Receipt::Unsent
-            } else {
-                Receipt::Unknown
-            };
-            return self
-                .settle_delivery(storage, &ledger, delivery, receipt)
-                .await;
-        }
-        if matches!(allowed, Ok(true)) {
-            return self.deliver(storage, &ledger, Some(&authority), at).await;
-        }
-        let alarm = ledger.transaction(storage, || {
-            ledger.defer_delivery(storage, at, allowed.is_err())
-        })?;
-        settle_alarm(alarm).await?;
-        storage.sync().await
-    }
-
-    fn controlled_ledger(&self, storage: &Storage, phase: LocalPhase) -> Result<Ledger> {
-        if phase.direct() {
-            Ok(Ledger::new(storage, None))
-        } else {
-            self.ledger(storage, phase, "cutover")
-        }
-    }
-
-    fn attempt_floor(&self, ledger: &Ledger, phase: LocalPhase, pin: &Pin) -> Result<Option<i64>> {
-        if phase.direct() {
-            let Some(scope) = TelegramScope::read(&self.env) else {
-                return Ok(None);
-            };
-            Ok((ledger.direct_generation()? == Some(scope.generation(pin))).then_some(0))
-        } else {
-            Ok(ledger
-                .cutover_authority(pin.generation.get(), &pin.custody_digest)?
-                .map(|custody| custody.attempt_floor))
-        }
-    }
-
-    async fn freeze_production_ingress(&self, req: Request) -> Result<Reply> {
-        if !authorized(
-            &req,
-            &self.env,
-            "x-cutover-operator",
-            "CUTOVER_CANCEL_SECRET",
-        ) {
-            return Ok(Reply::error(401, "unauthorized"));
-        }
-        let (Some(pin), Some(scope)) = (Pin::read(&self.env), TelegramScope::read(&self.env))
-        else {
-            return Ok(inactive_generation());
-        };
-        if pin.object_id != self.state.id().to_string() {
-            return Ok(inactive_generation());
-        }
-        let generation = scope.generation(&pin);
-        let storage = self.state.storage();
-        let ledger = Ledger::new(&storage, None);
-        let reply = ledger.transaction(&storage, || {
-            match ledger.direct_generation()? {
-                Some(current) if current == generation => {}
-                None if ledger.empty_schema()? => ledger.initialize_direct(generation)?,
-                _ => return Ok(inactive_generation()),
-            }
-            Ok(Reply::ok(json!({
-                "generation": pin.generation,
-                "objectId": pin.object_id,
-                "custodyDigest": pin.custody_digest,
-                "updateIds": ledger.freeze_ingress()?,
-            })))
-        })?;
-        storage.sync().await?;
-        Ok(reply)
-    }
-
-    async fn handle_direct_telegram(&self, mut req: Request, phase: LocalPhase) -> Result<Reply> {
-        if !authorized(
-            &req,
-            &self.env,
-            "x-telegram-bot-api-secret-token",
-            "WEBHOOK_SECRET",
-        ) {
-            return Ok(Reply::error(401, "unauthorized"));
-        }
-        let (Some(pin), Some(scope)) = (Pin::read(&self.env), TelegramScope::read(&self.env))
-        else {
-            return Ok(inactive_generation());
-        };
-        if pin.object_id != self.state.id().to_string() {
-            return Ok(inactive_generation());
-        }
-        let bytes = match select(
-            std::pin::pin!(bounded_body(&mut req)),
-            Delay::from(Duration::from_secs(2)),
-        )
-        .await
-        {
-            Either::Left((Ok(bytes), _)) => bytes,
-            Either::Left((Err(reply), _)) => return Ok(reply),
-            Either::Right(_) => return Ok(Reply::error(408, "body_timeout")),
-        };
-        let Some((id, update)) = decode_update(&bytes) else {
-            return Ok(bad_input());
-        };
-        let generation = scope.generation(&pin);
-        let text = scope.text(&update);
-        let storage = self.state.storage();
-        let ledger = Ledger::new(&storage, None);
-        if text.is_some()
-            && ledger.direct_generation()?.as_ref() == Some(&generation)
-            && ledger.has_update(id)?
-        {
-            storage.sync().await?;
-            return Ok(Reply::ok(json!({"disposition": "duplicate"})));
-        }
-        let mut permit_deadline = None;
-        let aliases = if pin.paired() && text.is_some() {
-            let Some(authority) = self.cutover_authority(None) else {
-                return Ok(inactive_generation());
-            };
-            let permit = if phase == LocalPhase::Production {
-                authority.ingress_permit(id).await
-            } else {
-                authority.permit().await
-            };
-            let Some(permit) = permit else {
-                return Ok(inactive_generation());
-            };
-            if permit.duplicate == Some(true) {
-                return Ok(Reply::ok(json!({"disposition": "duplicate"})));
-            }
-            permit_deadline = Some(permit.valid_until);
-            let Some(aliases) = permit.routes() else {
-                return Ok(inactive_generation());
-            };
-            Some(aliases)
-        } else if phase == LocalPhase::EnrolledPlacement {
-            let raw = self
-                .env
-                .var("LOCAL_PLACEMENT_ALIASES")
-                .map_or_else(|_| String::new(), |value| value.to_string());
-            let Some(aliases) = PlacementAliases::parse(&raw) else {
-                return Ok(Reply::error(503, "invalid_placement_aliases"));
-            };
-            Some(aliases)
-        } else {
-            None
-        };
-        let reply = ledger.transaction(&storage, || {
-            let at = now();
-            let selection = text
-                .and_then(|text| match &aliases {
-                    Some(aliases) => aliases.select(text),
-                    None => Some((Device::Alpha, text)),
-                })
-                .filter(|(device, _)| pin.paired() || pin.key(*device).is_some());
-            let initialized = match ledger.direct_generation()? {
-                Some(current) if current == generation => {
-                    if text.is_some() && ledger.has_update(id)? {
-                        return Ok(Reply::ok(json!({"disposition": "duplicate"})));
+        match commands::parse(text) {
+            Command::Approve(code) => match registry.approve(&code, at) {
+                Ok(name) => format!(
+                    "{name} is ready.\nRun `coconutclaw machine start` there, then send it a task with @{name}."
+                ),
+                Err(message) => message.to_string(),
+            },
+            Command::Machines => registry.machines_view(at),
+            Command::Result(id) => match registry.task_view(id) {
+                Some(task) => {
+                    let mut lines = vec![format!(
+                        "Task #{} on {}: {}",
+                        task.id, task.machine, task.state
+                    )];
+                    if task.state == "running" {
+                        lines.push("The machine has it. No result is confirmed yet. It will not be run again.".to_string());
                     }
-                    true
+                    if let Some(text) = &task.text {
+                        lines.push(text.clone());
+                    }
+                    lines.join("\n")
                 }
-                None if ledger.empty_schema()? => false,
-                _ => return Ok(inactive_generation()),
-            };
-            if phase == LocalPhase::Production && text.is_some() && ledger.ingress_frozen()? {
-                return Ok(inactive_generation());
-            }
-            if permit_deadline.is_some_and(|deadline| at >= deadline) {
-                return Ok(inactive_generation());
-            }
-            let Some((device, text)) = selection else {
-                return Ok(Reply::ok(json!({"disposition": "ignored", "task": null})));
-            };
-            if !initialized {
-                ledger.initialize_direct(generation)?;
-            }
-            if !ledger.take_pilot_request(at, false)? {
-                return ledger.pilot_limit(at);
-            }
-            ledger.ingest(
-                id,
-                Some(TelegramTask {
-                    route: PrivateRoute {
-                        chat_id: scope.chat,
-                        message_thread_id: Some(scope.thread),
-                    },
-                    prompt: text,
-                    pin: Some(device),
-                }),
-                false,
-                Some(at),
-            )
-        })?;
-        storage.sync().await?;
-        Ok(reply)
+                None => format!("No task #{id} is stored."),
+            },
+            Command::Task { machine, prompt } => match registry.route(machine.as_deref(), at) {
+                Ok(id) => {
+                    let name = registry
+                        .machine(&id)
+                        .map(|machine| machine.name.clone())
+                        .unwrap_or_default();
+                    let task = registry.enqueue(&id, &prompt, chat, thread, at);
+                    format!("Sent to {name} (task #{}).", task.id)
+                }
+                Err(message) => message,
+            },
+            Command::Help => commands::help().to_string(),
+        }
     }
 
-    async fn handle_cutover(&self, mut req: Request, phase: LocalPhase) -> Result<Reply> {
-        let path = req.path();
-        let runner = match path.as_str() {
-            "/v1/agent" => {
-                let Some(incarnation) = req.headers().get("x-executor-incarnation")? else {
-                    return Ok(inactive_generation());
-                };
-                let placement = match req.headers().get("x-executor-placement")? {
-                    Some(name) => match Device::named(&name) {
-                        Some(device) => Some(device),
-                        None => return Ok(inactive_generation()),
-                    },
-                    None => None,
-                };
-                Some(Runner {
-                    incarnation,
-                    placement,
-                })
-            }
-            "/v1/telegram" => {
-                if !authorized(
-                    &req,
-                    &self.env,
-                    "x-telegram-bot-api-secret-token",
-                    "WEBHOOK_SECRET",
-                ) {
-                    return Ok(Reply::error(401, "unauthorized"));
-                }
-                None
-            }
-            "/v1/cancel" | "/v1/status" => {
-                if !authorized(
-                    &req,
-                    &self.env,
-                    "x-cutover-operator",
-                    "CUTOVER_CANCEL_SECRET",
-                ) {
-                    return Ok(Reply::error(401, "unauthorized"));
-                }
-                None
-            }
-            _ => return Ok(Reply::error(404, "not_found")),
-        };
-        let Some(authority) = self.cutover_authority(runner) else {
-            return Ok(inactive_generation());
-        };
-        let Some(permit) = authority.permit().await else {
-            return Ok(inactive_generation());
-        };
-        let bytes = match bounded_body(&mut req).await {
+    async fn read_body(req: &mut Request) -> std::result::Result<Vec<u8>, Response> {
+        let bytes = req.bytes().await.map_err(|_| problem(400, "bad_body"))?;
+        if bytes.len() > BODY_LIMIT {
+            return Err(problem(413, "body_limit"));
+        }
+        Ok(bytes)
+    }
+
+    async fn join(&self, registry: &mut Registry, req: &mut Request) -> Result<Response> {
+        let bytes = match Self::read_body(req).await {
             Ok(bytes) => bytes,
-            Err(reply) => return Ok(reply),
+            Err(response) => return Ok(response),
         };
-        let pin = authority.pin();
-        let instance = pin.agent_instance();
-        let agent = if path == "/v1/agent" {
-            match self
-                .decode_agent(
-                    &req,
-                    &bytes,
-                    phase,
-                    &instance,
-                    Some((&authority, permit.key.as_deref())),
-                )
-                .await
-            {
-                Ok(agent) => Some(agent),
-                Err(reply) => return Ok(reply),
-            }
-        } else {
-            None
+        let Ok(body) = serde_json::from_slice::<JoinRequest>(&bytes) else {
+            return Ok(problem(400, "bad_body"));
         };
-        let Some(current) = authority
-            .permit()
-            .await
-            .filter(|current| current.same_runner(&permit))
-        else {
-            return Ok(inactive_generation());
-        };
-        let permit_deadline = current.valid_until;
-        let storage = self.state.storage();
-        let ledger = self.controlled_ledger(&storage, phase)?;
-        let Some(attempt_floor) = self.attempt_floor(&ledger, phase, pin)? else {
-            return Ok(if phase.direct() {
-                inactive_generation()
-            } else {
-                Reply::error(503, "legacy_cutover_held")
-            });
-        };
-        let mut start = None;
-        let (reply, alarm) = if let Some((agent, evidence)) = agent {
-            if now() >= permit_deadline
-                || (current.reconcile_only
-                    && !matches!(
-                        agent.command,
-                        Command::Hello | Command::Status { .. } | Command::Report { .. }
-                    ))
-            {
-                return Ok(inactive_generation());
-            }
-            start = match agent.command {
-                Command::Start { attempt } => Some((agent.device, attempt)),
-                _ => None,
-            };
-            let status = match agent.command {
-                Command::Status { attempt } => Some(attempt),
-                _ => None,
-            };
-            if start
-                .map(|(_, attempt)| attempt)
-                .or(status)
-                .or_else(|| evidence.as_ref().map(|proof| proof.attempt))
-                .is_some_and(|attempt| attempt <= attempt_floor)
-            {
-                return Ok(conflict());
-            }
-            if pin.paired() && !current.reconcile_only {
-                let seen = &self.runner_seen[agent.device as usize];
-                let signed_at = agent.at_ms.min(now());
-                seen.set(Some(seen.get().map_or(signed_at, |at| at.max(signed_at))));
-            }
-            if let Some(reply) = ledger.read_agent(&agent, now(), &instance, true)? {
-                let reply = if current.reconcile_only {
-                    reply.reconcile_only()
-                } else {
-                    reply
-                };
-                return Ok(reply.authority_deadline(permit_deadline));
-            }
-            ledger.transaction(&storage, || {
-                let at = now();
-                if at >= permit_deadline {
-                    return Ok((inactive_generation(), None));
-                }
-                if !ledger.take_pilot_request(at, false)? {
-                    return Ok((ledger.pilot_limit(at)?, None));
-                }
-                ledger.mutate_agent(
-                    agent,
-                    at,
-                    Some(Execution::Cutover {
-                        instance: &instance,
-                        valid_until: permit_deadline,
-                        placement: authority.runner().and_then(|runner| runner.placement),
-                        reconcile_only: current.reconcile_only,
-                    }),
-                    evidence,
-                    &storage,
-                    true,
-                )
-            })?
-        } else if path == "/v1/telegram" {
-            let Some((id, update)) = decode_update(&bytes) else {
-                return Ok(bad_input());
-            };
-            let input = telegram_input(&update).map(|mut task| {
-                task.pin = Some(Device::Alpha);
-                task
-            });
-            (
-                ledger.transaction(&storage, || {
-                    let at = now();
-                    if !ledger.take_pilot_request(at, false)? {
-                        return ledger.pilot_limit(at);
-                    }
-                    ledger.ingest(id, input, false, Some(at))
-                })?,
-                None,
-            )
-        } else {
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct TaskQuery {
-                task: String,
-            }
-            let Ok(query) = serde_json::from_slice::<TaskQuery>(&bytes) else {
-                return Ok(bad_input());
-            };
-            if query.task.is_empty() || query.task.len() > 64 {
-                return Ok(bad_input());
-            }
-            if path == "/v1/status" {
-                let Some(task) = ledger.placed_task(&query.task)? else {
-                    return Ok(Reply::error(404, "not_found"));
-                };
-                let online = current.has_route(task.placement)
-                    && self.runner_seen[task.placement as usize]
-                        .get()
-                        .is_some_and(|seen| now().saturating_sub(seen) < RUNNER_PRESENCE_MS);
-                return Ok(Reply::ok(json!({
-                    "placement": task.placement,
-                    "runner": if online { "Online runner" } else { "Offline runner" },
-                    "attempt_phase": task.attempt_phase,
-                    "outcome": (task.attempt_phase == Some(Phase::Unknown)).then_some("Unknown attempt outcome"),
-                })));
-            }
-            (
-                ledger.transaction(&storage, || {
-                    if now() >= permit_deadline {
-                        return Ok(inactive_generation());
-                    }
-                    ledger.cancel(&query.task)
-                })?,
-                None,
-            )
-        };
-        settle_alarm(alarm).await?;
-        storage.sync().await?;
-        let Some(final_permit) = authority
-            .permit()
-            .await
-            .filter(|current| current.same_runner(&permit))
-        else {
-            return Ok(inactive_generation());
-        };
-        if let Some((device, attempt)) = start
-            && !ledger.grant_current(device, attempt, permit_deadline, now())?
-        {
-            return Ok(conflict());
+        if body.machine_id.len() != 64 || unhex(&body.machine_id).is_none() {
+            return Ok(problem(400, "bad_machine_id"));
         }
-        Ok(reply.authority_deadline(final_permit.valid_until))
+        let Some(worker_key) = self.public_key().await else {
+            return Ok(problem(503, "unconfigured"));
+        };
+        let at = now();
+        match registry.join(&body.machine_id, &body.name, &body.platform, at) {
+            Ok(Some(code)) => {
+                let bot = self
+                    .env
+                    .var("BOT_USERNAME")
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                let link = if bot.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("https://t.me/{}?start={code}", bot.trim_start_matches('@'))
+                };
+                Ok(answer(
+                    200,
+                    json!({"code": code, "link": link, "worker_key": worker_key, "expires_at": at + CODE_MS}),
+                ))
+            }
+            Ok(None) => Ok(answer(
+                200,
+                json!({"code": "", "link": "", "worker_key": worker_key, "joined": true}),
+            )),
+            Err(message) => Ok(answer(409, json!({"error": message}))),
+        }
     }
 
-    async fn handle(
+    async fn machine(
         &self,
-        mut req: Request,
-        phase: LocalPhase,
-        pin: Option<NonZeroU32>,
-    ) -> Result<Reply> {
-        let executor = phase.executor();
-        let pilot = phase == LocalPhase::Pilot;
-        let placement = phase == LocalPhase::Placement;
-        let path = req.path();
-        let operation = if pilot {
-            path.strip_prefix("/v1/pilot/")
-        } else {
-            path.strip_prefix("/v1/")
-        };
-        let (scope, auth) = match operation {
-            Some("telegram") => (
-                "telegram",
-                pilot
-                    || authorized(
-                        &req,
-                        &self.env,
-                        "x-telegram-bot-api-secret-token",
-                        "WEBHOOK_SECRET",
-                    ),
-            ),
-            Some("fixture") => (
-                "fixture",
-                pilot || authorized(&req, &self.env, "x-fixture-secret", "FIXTURE_SECRET"),
-            ),
-            Some("agent") => ("agent", true),
-            _ => return Ok(Reply::error(404, "not_found")),
-        };
-        let storage = self.state.storage();
-        let ledger = self.ledger(&storage, phase, scope)?;
-        let authority = if let Some(pin) = pin {
-            if ledger.legacy_cutover_held()? {
-                return Ok(Reply::error(503, "legacy_cutover_held"));
-            }
-            let Some(authority) = Self::local_authority(&ledger, pin)? else {
-                return Ok(inactive_generation());
-            };
-            Some(authority)
-        } else {
-            None
-        };
-        let frozen = authority
-            .as_ref()
-            .is_some_and(|authority| authority.active == 0);
-        let instance = authority.as_ref().map_or_else(
-            || phase.instance().to_owned(),
-            |authority| executor_wire::fixture_instance(authority.generation),
-        );
-        if frozen && scope == "telegram" {
-            return Ok(Reply::error(503, "frozen_generation"));
-        }
-        if executor {
-            let at = now();
-            let (admitted, alarm) = ledger.transaction(&storage, || {
-                let admitted = ledger.take_pilot_request(at, false)?;
-                let alarm = if admitted && !frozen {
-                    ledger.bootstrap_delivery(&storage, at)?
-                } else {
-                    None
-                };
-                Ok((admitted, alarm))
-            })?;
-            settle_alarm(alarm).await?;
-            if !admitted {
-                return ledger.pilot_limit(at);
-            }
-        }
-        if !auth {
-            return Ok(Reply::error(401, "unauthorized"));
-        }
-        let bytes = match bounded_body(&mut req).await {
+        registry: &mut Registry,
+        req: &mut Request,
+        path: &str,
+    ) -> Result<Response> {
+        let bytes = match Self::read_body(req).await {
             Ok(bytes) => bytes,
-            Err(reply) => return Ok(reply),
+            Err(response) => return Ok(response),
         };
-        let fault = if !pilot && authorized(&req, &self.env, "x-fixture-secret", "FIXTURE_SECRET") {
-            req.headers().get("x-fixture-fault")?
-        } else {
-            None
+        let body: Value = match serde_json::from_slice(&bytes) {
+            Ok(body) => body,
+            Err(_) => return Ok(problem(400, "bad_body")),
         };
-        let (reply, drop_reply) = match scope {
-            "telegram" => {
-                let Some((id, update)) = decode_update(&bytes) else {
-                    return Ok(bad_input());
-                };
-                let input = if placement {
-                    let raw = self
-                        .env
-                        .var("LOCAL_PLACEMENT_ALIASES")
-                        .map_or_else(|_| String::new(), |var| var.to_string());
-                    let Some(aliases) = PlacementAliases::parse(&raw) else {
-                        return Ok(Reply::error(503, "invalid_placement_aliases"));
-                    };
-                    aliases.input(&update)
-                } else {
-                    telegram_input(&update)
-                };
-                if pilot
-                    && (id != PILOT_UPDATE
-                        || !input.as_ref().is_some_and(|task| {
-                            task.route.message_thread_id == Some(PILOT_TOPIC)
-                                && task.prompt == PILOT_PROMPT
-                        }))
-                {
-                    return Ok(bad_input());
-                }
-                let reply = ledger.transaction(&storage, || {
-                    ledger.ingest(
-                        id,
-                        input,
-                        fault.as_deref() == Some("rollback"),
-                        executor.then(now),
-                    )
-                })?;
-                (reply, fault.as_deref() == Some("after_commit"))
-            }
-            "agent" => {
-                let (agent, evidence) = match self
-                    .decode_agent(&req, &bytes, phase, &instance, None)
-                    .await
-                {
-                    Ok(agent) => agent,
-                    Err(reply) => return Ok(reply),
-                };
-                if let Some(authority) = authority {
-                    if frozen {
-                        match agent.command {
-                            Command::Next => return Ok(Reply::ok(json!({"task":null}))),
-                            Command::Hello | Command::Status { .. } | Command::Report { .. } => (),
-                            _ => return Ok(Reply::error(503, "frozen_generation")),
-                        }
-                    }
-                    let attempt = match agent.command {
-                        Command::Start { attempt } => Some(attempt),
-                        _ => evidence.as_ref().map(|evidence| evidence.attempt),
-                    };
-                    if attempt.is_some_and(|attempt| attempt <= authority.attempt_floor) {
-                        return Ok(conflict());
-                    }
-                }
-                if let Some(reply) = ledger.read_agent(&agent, now(), &instance, placement)? {
-                    return Ok(reply);
-                }
-                let drop_reply = fault.as_deref() == Some("after_commit")
-                    && matches!(
-                        agent.command,
-                        Command::Start { .. } | Command::Report { .. }
-                    );
-                let execution = match phase {
-                    LocalPhase::Protocol | LocalPhase::Placement => None,
-                    LocalPhase::Executor => Some(Execution::Local {
-                        instance: &instance,
-                        reconcile_only: frozen,
-                    }),
-                    LocalPhase::Pilot => Some(Execution::HostedPilot),
-                    LocalPhase::Cutover
-                    | LocalPhase::Production
-                    | LocalPhase::EnrolledPlacement
-                    | LocalPhase::PairedPlacement => {
-                        unreachable!()
-                    }
-                };
-                let (reply, alarm) = ledger.transaction(&storage, || {
-                    ledger.mutate_agent(agent, now(), execution, evidence, &storage, placement)
-                })?;
-                settle_alarm(alarm).await?;
-                (reply, drop_reply)
-            }
-            "fixture" => {
-                let Ok(fixture) = serde_json::from_slice(&bytes) else {
-                    return Ok(bad_input());
-                };
-                if frozen && !matches!(fixture, Fixture::DeliveryStatus { .. }) {
-                    return Ok(Reply::error(503, "frozen_generation"));
-                }
-                if pilot {
-                    return match fixture {
-                        Fixture::DeliveryStatus { task } if task == PILOT_TASK => {
-                            ledger.synthetic_delivery_status(&task)
-                        }
-                        _ => Ok(Reply::error(404, "not_found")),
-                    };
-                }
-                if executor
-                    && matches!(
-                        fixture,
-                        Fixture::Schedule { .. }
-                            | Fixture::Disable { .. }
-                            | Fixture::Wake { .. }
-                            | Fixture::Send { .. }
-                            | Fixture::RecoverSend { .. }
-                    )
-                {
-                    return Ok(Reply::error(404, "not_found"));
-                }
-                if placement
-                    && matches!(
-                        fixture,
-                        Fixture::Schedule { .. } | Fixture::Disable { .. } | Fixture::Wake { .. }
-                    )
-                {
-                    return Ok(Reply::error(404, "not_found"));
-                }
-                let drop_receipt = fault.as_deref() == Some("drop_receipt");
-                (
-                    self.fixture(&ledger, &storage, fixture, drop_receipt)
-                        .await?,
-                    false,
-                )
-            }
-            _ => return Ok(Reply::error(404, "not_found")),
-        };
-        storage.sync().await?;
-        if drop_reply {
-            Ok(Reply::error(503, "fixture_after_commit"))
-        } else {
-            Ok(reply)
+        let id = body["machine_id"].as_str().unwrap_or_default().to_string();
+        if id.len() != 64 {
+            return Ok(problem(400, "bad_machine_id"));
         }
-    }
-
-    async fn decode_agent(
-        &self,
-        req: &Request,
-        bytes: &[u8],
-        phase: LocalPhase,
-        instance: &str,
-        authority: Option<(&Authority<'_>, Option<&str>)>,
-    ) -> std::result::Result<(Agent, Option<Evidence>), Reply> {
-        let unauthorized = || Reply::error(401, "unauthorized");
-        let agent = serde_json::from_slice::<Agent>(bytes).map_err(|_| bad_input())?;
-        let scoped = authority
-            .and_then(|(authority, _)| authority.runner())
-            .and_then(|runner| {
-                runner
-                    .placement
-                    .map(|placement| (placement, &runner.incarnation))
-            });
-        if agent.at_ms.abs_diff(now()) > 30_000
-            || (phase.executor()
-                && agent.device != scoped.map_or(Device::Alpha, |(device, _)| device))
-        {
-            return Err(unauthorized());
-        }
-        let key = match authority {
-            Some((authority, key)) => key
-                .or_else(|| authority.pin().key(agent.device))
-                .ok_or_else(unauthorized)?
-                .to_owned(),
-            None => {
-                let binding = match phase {
-                    LocalPhase::Pilot => "PILOT_ALPHA_KEY".to_owned(),
-                    LocalPhase::Executor => "EXECUTOR_ALPHA_KEY".to_owned(),
-                    LocalPhase::Protocol | LocalPhase::Placement => {
-                        device_key_binding(agent.device)
-                    }
-                    LocalPhase::Cutover
-                    | LocalPhase::Production
-                    | LocalPhase::EnrolledPlacement
-                    | LocalPhase::PairedPlacement => {
-                        return Err(unauthorized());
-                    }
-                };
-                self.env
-                    .var(&binding)
-                    .map_err(|_| unauthorized())?
-                    .to_string()
-            }
+        let Some(key) = unhex(&id) else {
+            return Ok(problem(400, "bad_machine_id"));
         };
-        let mut decoded = [0; 32];
-        hex::decode_to_slice(key, &mut decoded).map_err(|_| unauthorized())?;
-        if phase == LocalPhase::Placement
-            && Device::ALL.iter().any(|&device| {
-                device.name() != agent.device.name()
-                    && self.env.var(&device_key_binding(device)).is_ok_and(|key| {
-                        let mut other = [0; 32];
-                        hex::decode_to_slice(key.to_string(), &mut other).is_ok()
-                            && other == decoded
-                    })
-            })
-        {
-            return Err(unauthorized());
-        }
         let signature = req
             .headers()
-            .get("x-agent-signature")
+            .get("x-machine-signature")?
+            .and_then(|value| unhex(&value));
+        let Some(signature) = signature else {
+            return Ok(problem(401, "unauthorized"));
+        };
+        let verified = JsFuture::from(verify_raw(&key, &signature, &bytes))
+            .await
             .ok()
-            .flatten()
-            .ok_or_else(unauthorized)?;
-        let message = match scoped {
-            Some((device, incarnation)) => {
-                executor_wire::enrolled_request_bytes(instance, device.name(), incarnation, bytes)
-            }
-            None => request_bytes(instance, bytes),
-        };
-        if !signed_by(&decoded, &signature, &message).await {
-            return Err(unauthorized());
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if !verified {
+            return Ok(problem(401, "unauthorized"));
         }
-        if !agent.command.available(phase.executor()) {
-            return Err(Reply::error(404, "not_found"));
-        }
-        if !valid_command(&agent) {
-            return Err(bad_input());
-        }
-        let evidence = if let Command::Report { proof } = &agent.command {
-            let evidence =
-                serde_json::from_str::<Evidence>(&proof.payload).map_err(|_| bad_input())?;
-            if !valid_attempt(evidence.attempt)
-                || matches!(&evidence.event, Event::Result { text }
-                    if !valid_text(text) || (phase == LocalPhase::Pilot && text != PILOT_RESULT))
-            {
-                return Err(bad_input());
-            }
-            let message = match scoped {
-                Some((device, incarnation)) => executor_wire::enrolled_evidence_bytes(
-                    instance,
-                    device.name(),
-                    incarnation,
-                    &proof.payload,
-                ),
-                None => evidence_bytes_for(instance, &proof.payload),
-            };
-            if !signed_by(&decoded, &proof.signature, &message).await {
-                return Err(unauthorized());
-            }
-            Some(evidence)
-        } else {
-            None
-        };
-        Ok((agent, evidence))
-    }
-
-    async fn fixture(
-        &self,
-        ledger: &Ledger,
-        storage: &Storage,
-        fixture: Fixture,
-        drop_receipt: bool,
-    ) -> Result<Reply> {
-        match fixture {
-            Fixture::Cancel { task } => ledger.transaction(storage, || ledger.cancel(&task)),
-            Fixture::Disconnect { attempt } => {
-                ledger.transaction(storage, || ledger.disconnect(attempt))
-            }
-            Fixture::DeliveryStatus { task } => ledger.delivery_state(&task, true),
-            Fixture::RecoverSend { task } => {
-                ledger.transaction(storage, || ledger.recover_send(&task, false))
-            }
-            Fixture::Send { task } => {
-                let Some(send) =
-                    ledger.transaction(storage, || ledger.reserve_send(&task, now()))?
-                else {
-                    return Ok(conflict());
-                };
-                storage.sync().await?;
-                let receipt = send_telegram(&send).await.unwrap_or(Receipt::Unknown);
-                if drop_receipt {
-                    return Ok(Reply::error(503, "fixture_dropped_receipt"));
+        let at = now();
+        match path {
+            "/v1/machine/claim" => match registry.claim(&id, at) {
+                Ok((state, name)) => Ok(answer(200, json!({"state": state, "name": name}))),
+                Err(message) => Ok(answer(409, json!({"error": message}))),
+            },
+            "/v1/machine/poll" => self.poll(registry, &id, at).await,
+            "/v1/machine/result" => self.result(registry, &id, &body, at).await,
+            "/v1/machine/tasks" => {
+                if let Err(message) = registry.seen(&id, at) {
+                    return Ok(answer(409, json!({"error": message})));
                 }
-                ledger.transaction(storage, || {
-                    ledger.finish_send(&task, receipt, send.sends, now())?;
-                    ledger.delivery_state(&task, false)
-                })
+                let online = registry.online(&id, at);
+                let tasks: Vec<Value> = registry
+                    .recent(&id)
+                    .into_iter()
+                    .map(|task| json!({"id": task.id, "state": task.state, "prompt": task.prompt}))
+                    .collect();
+                Ok(answer(200, json!({"online": online, "tasks": tasks})))
             }
-            other => {
-                let (reply, alarm) = ledger.transaction(storage, || match other {
-                    Fixture::Schedule {
-                        version,
-                        first_at,
-                        interval_ms,
-                        count,
-                        message_thread_id,
-                        prompt,
-                        pin,
-                    } if (1..=32).contains(&version)
-                        && (1000..=60_000).contains(&interval_ms)
-                        && (1..=3).contains(&count)
-                        && message_thread_id.is_none_or(|id| id > 0)
-                        && valid_text(&prompt) =>
-                    {
-                        ledger.configure_schedule(
-                            storage,
-                            ScheduleInput {
-                                version,
-                                first_at,
-                                interval_ms,
-                                count,
-                                thread: message_thread_id,
-                                prompt,
-                                pin,
-                            },
-                            now(),
-                        )
+            _ => Ok(problem(404, "not_found")),
+        }
+    }
+
+    async fn poll(&self, registry: &mut Registry, id: &str, at: i64) -> Result<Response> {
+        let task = match registry.take(id, at) {
+            Ok(task) => task,
+            Err(message) => return Ok(answer(409, json!({"error": message}))),
+        };
+        let Some(task) = task else {
+            return Ok(answer(200, json!({"task": null})));
+        };
+        let hash = blake3::hash(task.prompt.as_bytes()).to_hex().to_string();
+        let expires_at = at + GRANT_MS;
+        let message = format!("{START_DOMAIN}\n{}\n{id}\n{hash}\n{expires_at}", task.id);
+        let Some(signature) = self.sign(message.as_bytes()).await else {
+            return Ok(problem(503, "unconfigured"));
+        };
+        Ok(answer(
+            200,
+            json!({
+                "task": {
+                    "id": task.id,
+                    "prompt": task.prompt,
+                    "start": {
+                        "task": task.id,
+                        "machine": id,
+                        "prompt_sha256": hash,
+                        "expires_at": expires_at,
+                        "sig": hex(&signature),
                     }
-                    Fixture::Disable { version } => ledger.disable(storage, version),
-                    Fixture::Wake { at_ms } if at_ms.abs_diff(now()) <= 300_000 => {
-                        ledger.wake(storage, at_ms)
-                    }
-                    _ => Ok((bad_input(), None)),
-                })?;
-                settle_alarm(alarm).await?;
-                Ok(reply)
-            }
+                }
+            }),
+        ))
+    }
+
+    async fn result(
+        &self,
+        registry: &mut Registry,
+        id: &str,
+        body: &Value,
+        at: i64,
+    ) -> Result<Response> {
+        let Ok(request) = serde_json::from_value::<ResultRequest>(body.clone()) else {
+            return Ok(problem(400, "bad_body"));
+        };
+        let Some(task) = registry.task_view(request.task) else {
+            return Ok(problem(404, "not_found"));
+        };
+        if task.machine != id {
+            return Ok(problem(409, "wrong_machine"));
+        }
+        if task.state == "done" {
+            return Ok(answer(200, json!({"delivered": true, "state": "done"})));
+        }
+        let (chat, thread) = (task.chat, task.thread);
+        let unknown = request.state == "unknown";
+        let delivered = if unknown {
+            false
+        } else {
+            self.send(chat, thread, &request.text).await
+        };
+        let text = if request.text.is_empty() {
+            None
+        } else {
+            Some(request.text.as_str())
+        };
+        match registry.finish(id, request.task, text, unknown || !delivered, at) {
+            Ok(state) => Ok(answer(200, json!({"delivered": delivered, "state": state}))),
+            Err(message) => Ok(answer(409, json!({"error": message}))),
         }
     }
 }
 
-fn device_key_binding(device: Device) -> String {
-    format!("DEVICE_{}_KEY", device.name().to_ascii_uppercase())
-}
-
-fn decode_update(bytes: &[u8]) -> Option<(i64, Value)> {
-    let update: Value = serde_json::from_slice(bytes).ok()?;
-    let id = update["update_id"]
-        .as_i64()
-        .filter(|id| (0..=i32::MAX as i64).contains(id))?;
-    Some((id, update))
-}
-
-fn bad_input() -> Reply {
-    Reply::error(400, "bad_input")
-}
-
-async fn signed_by(key: &[u8], signature: &str, bytes: &[u8]) -> bool {
-    let mut decoded = [0; 64];
-    if hex::decode_to_slice(signature, &mut decoded).is_err() {
-        return false;
+#[allow(dead_code)]
+fn _poll_request_shape() -> PollRequest {
+    PollRequest {
+        machine_id: String::new(),
+        now_ms: 0,
     }
-    JsFuture::from(verify(key, &decoded, bytes))
-        .await
-        .is_ok_and(|result| result.as_bool() == Some(true))
-}
-
-fn valid_attempt(attempt: i64) -> bool {
-    (1..=i32::MAX as i64).contains(&attempt)
-}
-
-fn valid_command(agent: &Agent) -> bool {
-    match &agent.command {
-        Command::Hello | Command::Next => agent.sequence == 0,
-        Command::Status { attempt } => agent.sequence == 0 && valid_attempt(*attempt),
-        _ if !(1..=i32::MAX as i64).contains(&agent.sequence) => false,
-        Command::Claim { task } => !task.is_empty() && task.len() <= 64,
-        Command::Start { attempt }
-        | Command::Started { attempt }
-        | Command::Cancelled { attempt, .. } => valid_attempt(*attempt),
-        Command::Result { attempt, text } => valid_attempt(*attempt) && valid_text(text),
-        Command::Report { .. } => true,
-    }
-}
-
-async fn settle_alarm(alarm: Option<js_sys::Promise>) -> Result<()> {
-    if let Some(alarm) = alarm {
-        JsFuture::from(alarm).await?;
-    }
-    Ok(())
-}
-
-async fn bounded_body(req: &mut Request) -> std::result::Result<Vec<u8>, Reply> {
-    if req
-        .headers()
-        .get("content-length")
-        .ok()
-        .flatten()
-        .and_then(|size| size.parse::<usize>().ok())
-        .is_some_and(|size| size > BODY_LIMIT)
-    {
-        return Err(Reply::error(413, "body_limit"));
-    }
-    collect_body(req.stream().map_err(|_| bad_input())?).await
-}
-
-pub(crate) async fn collect_body(mut stream: ByteStream) -> std::result::Result<Vec<u8>, Reply> {
-    let mut body = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| bad_input())?;
-        if chunk.len() > BODY_LIMIT - body.len() {
-            return Err(Reply::error(413, "body_limit"));
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
-}
-
-async fn send_telegram(delivery: &Delivery) -> Result<Receipt> {
-    let mut body = json!({"chat_id": delivery.chat_id, "text": delivery.text});
-    if let Some(thread) = delivery.thread_id {
-        body["message_thread_id"] = json!(thread);
-    }
-    let mut response = Response::from(
-        JsFuture::from(mock_send(&body.to_string()))
-            .await?
-            .dyn_into::<web_sys::Response>()?,
-    );
-    let bytes = collect_body(response.stream()?)
-        .await
-        .map_err(|_| "invalid mock receipt")?;
-    let value = serde_json::from_slice::<Value>(&bytes)?;
-    Ok(match response.status_code() {
-        200 if value["ok"] == true => match value["result"]["message_id"].as_i64() {
-            Some(id) if id > 0 => Receipt::Delivered(id),
-            _ => Receipt::Unknown,
-        },
-        429 if value["ok"] == false && value["error_code"] == 429 => {
-            match value["parameters"]["retry_after"].as_i64() {
-                Some(seconds @ 1..=2_147_483_647) => Receipt::RateLimited(seconds * 1000),
-                _ => Receipt::Rejected,
-            }
-        }
-        400 | 403 if value["ok"] == false && value["error_code"] == response.status_code() => {
-            Receipt::Rejected
-        }
-        _ => Receipt::Unknown,
-    })
 }

@@ -38,9 +38,6 @@ fn button(
 ) -> Result<serde_json::Value> {
     let id = token(store)?;
     let label = match (label, action.split_once(':')) {
-        ("Use remote", Some(("node-select", id))) => {
-            format!("Use {}", crate::nodes::display_name(store, id)?)
-        }
         (
             "Run details" | "Schedule details" | "Cancel run" | "Approve" | "Reject",
             Some((_, id)),
@@ -145,9 +142,7 @@ pub(crate) fn observation_control(
     arg: &str,
 ) -> Result<bool> {
     Ok(match command {
-        "/start" | "/help" | "/status" | "/nodes" | "/tasks" | "/schedules" | "/notifications" => {
-            true
-        }
+        "/start" | "/help" | "/status" | "/tasks" | "/schedules" | "/notifications" => true,
         "/memory" => {
             arg.is_empty()
                 || matches!(
@@ -164,7 +159,6 @@ pub(crate) fn observation_control(
                 a == "home"
                     || a == "help"
                     || a == "status"
-                    || a == "nodes"
                     || a == "tasks"
                     || a == "schedules"
                     || a == "memory"
@@ -206,7 +200,7 @@ fn callback_message(store: &Store, update: Option<&str>, token: &str) -> Result<
         }))
 }
 
-const HELP: &str = "Home shows tasks and settings for this conversation. Reports are saved snapshots, not live updates. New snapshot sends a fresh report without changing the old one.\n\nA task is a piece of work; a run is one attempt. Cancel requests a stop, it does not confirm one. Approve or Reject answers a pending approval request.\n\nCommands: /start, /help, /status, /nodes, /fresh (new context, keeps memory), /tasks [run ID], /cancel [run ID], /memory, /preferences, /notifications, /schedules, /approve ID, /reject ID, /reconcile.\n\nUnknown means the outcome is unconfirmed, not that nothing happened. Check Tasks and the conversation before doing the work again. There is no automatic retry. Recovery help explains how to check a delivery receipt.\n\nMemory and preference guides ask you to send /input with a code. Other messages stay ordinary conversation. /input cancel closes the guide. Guides expire after 15 minutes; starting a new guide replaces the old one.";
+const HELP: &str = "Home shows tasks and settings for this conversation. Reports are saved snapshots, not live updates. New snapshot sends a fresh report without changing the old one.\n\nA task is a piece of work; a run is one attempt. Cancel requests a stop, it does not confirm one. Approve or Reject answers a pending approval request.\n\nCommands: /start, /help, /status, /fresh (new context, keeps memory), /tasks [run ID], /cancel [run ID], /memory, /preferences, /notifications, /schedules, /approve ID, /reject ID, /reconcile.\n\nUnknown means the outcome is unconfirmed, not that nothing happened. Check Tasks and the conversation before doing the work again. There is no automatic retry. Recovery help explains how to check a delivery receipt.\n\nMemory and preference guides ask you to send /input with a code. Other messages stay ordinary conversation. /input cancel closes the guide. Guides expire after 15 minutes; starting a new guide replaces the old one.";
 
 /// `None` means ordinary conversation, never an unrecognized slash command.
 pub(crate) fn handle(
@@ -227,7 +221,6 @@ pub(crate) fn handle(
         "/start" => "home".to_string(),
         "/help" => "help".to_string(),
         "/status" => "status".to_string(),
-        "/nodes" => "nodes".to_string(),
         "/tasks" if arg.is_empty() => "tasks".to_string(),
         "/tasks" if arg.parse::<i64>().is_ok_and(|id| id > 0) => format!("run:{arg}"),
         "/schedules" => "schedules".to_string(),
@@ -347,28 +340,6 @@ pub(crate) fn handle(
             update,
             &crate::iso_now(&cfg.timezone),
         )?
-    } else if let Some(node) = action.strip_prefix("node-select:") {
-        let transaction = store
-            .conn
-            .is_autocommit()
-            .then(|| store.conn.unchecked_transaction())
-            .transpose()?;
-        crate::nodes::selection(store, &session.id(), (node != "local").then_some(node))?;
-        store.conn.execute(
-            "UPDATE telegram_ui_controls SET consumed=1 WHERE token=?1",
-            [arg],
-        )?;
-        if let Some(transaction) = transaction {
-            transaction.commit()?;
-        }
-        format!(
-            "New text tasks go to: {}.\nExisting tasks keep their assigned node. Remote tasks use that node's permitted workspace and do not switch to this computer if it is unreachable.",
-            if node == "local" {
-                "this computer (local)".into()
-            } else {
-                crate::nodes::display_name(store, node)?
-            }
-        )
     } else if action == "fresh" {
         store.insert_boundary_turn(
             &crate::iso_now(&cfg.timezone),
@@ -412,7 +383,7 @@ pub(crate) fn handle(
             "home" => {
                 edit = callback_message(store,update,arg)?;
                 actions.extend([
-                    ("Status","status"),("Tasks","tasks"),("Nodes","nodes"),("Scheduled tasks","schedules"),
+                    ("Status","status"),("Tasks","tasks"),("Scheduled tasks","schedules"),
                     ("Memory","memory"),("Preferences","preferences"),("Help","help"),("New conversation","fresh"),
                 ].map(|(a,b)|(a,b.to_string())));
                 notice.map(|text|format!("Input result at {displayed_at}\n\n{text}")).unwrap_or_else(||"Home\nChoose what to view or change in this conversation.".into())
@@ -507,17 +478,6 @@ fn render_snapshot(
                 ("Tasks", "tasks".into()),
                 ("Scheduled tasks", "schedules".into()),
             ]);
-        }
-        "nodes" => {
-            lines.push(crate::nodes::status(
-                store,
-                Some(&session.id()),
-                &cfg.timezone,
-            )?);
-            actions.push(("Use local", "node-select:local".into()));
-            for node in crate::nodes::choices(store)? {
-                actions.push(("Use remote", format!("node-select:{node}")));
-            }
         }
         a if a == "schedules" || a.starts_with("schedules-page:") => {
             let offset = a

@@ -284,7 +284,7 @@ gates before final packaging, alongside the still-open Phase2 access/recovery
 and activation boundaries.
 No Slack, Discord or legacy runtime backend is added.
 
-This revision changes the implementation order and scope. Phase 0 trim and real Telegram/Codex acceptance have passed; the baseline is closed in a separate main-branch commit (see Git history and docs/validation-phase-0.md). Only the isolated synthetic [Phase 2 increment](iroh-phase2.md) has networking; runtime networking and the replicated-state/access/recovery completion gates remain open. Repository changes must use the standing monitored Droid authoring workflow unless the user explicitly changes that workflow; Codex-only here describes the product's runtime/delegation backends.
+This revision changes the implementation order and scope. Phase 0 trimmed the runtime; Telegram and Codex acceptance passed in an earlier baseline. The Worker and machine join path is described in [Machines](machines.md).
 
 The reviewed synthetic membership increment adds locally provisioned owner-signed, leased
 membership with persisted policy high-water marks and live connection fencing.
@@ -336,7 +336,7 @@ The next uncommitted descriptor increment now binds exact redacted application
 checkpoint/observation bytes to that ledger, with artificial SQLite interruption
 fixtures, source/schema identity and malformed-link refusal. It is also
 **unreviewed, not deployed**, inert and without real-store access.
-The following [recovery-restart fixture correction](iroh-phase2.md#recovery-restart-fixture-identity-lifecycle)
+This revision changes the implementation order and scope. Phase 0 trimmed the runtime; Telegram and Codex acceptance passed in an earlier baseline. The Worker and machine join path is described in [Machines](machines.md).
 proves that same-identity concurrent store copies could route to the wrong
 holder. It isolates rollback-holder/client lifetimes before current-holder
 restart, preserving all fail-closed assertions and prior failed receipts.
@@ -445,7 +445,7 @@ evidence, accepted-effect reconciliation and trusted checkpoint continuity remai
 operational blockers, not a reason to stop disposable adapter development.
 None of those later gates is satisfied by synthetic history. See the
 increment's authority table and remaining gates and the exact
-[boundary and freshness limits](iroh-phase2.md#increment-2-owner-policy-and-scoped-record-boundary).
+This revision changes the implementation order and scope. Phase 0 trimmed the runtime; Telegram and Codex acceptance passed in an earlier baseline. The Worker and machine join path is described in [Machines](machines.md).
 
 ## Sources
 
