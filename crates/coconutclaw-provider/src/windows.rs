@@ -22,16 +22,16 @@ use windows_sys::Win32::{
     },
     System::{
         JobObjects::{
-            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
             SetInformationJobObject, TerminateJobObject,
         },
         Threading::{
-            CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-            EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-            InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-            STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+            CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+            INFINITE, InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -233,6 +233,70 @@ fn launch_inputs(command: &Command, inherit_environment: bool) -> Result<(PathBu
     Ok((executable, block))
 }
 
+/// Starts the child suspended with only the three pipe handles inherited, so it
+/// cannot run a single instruction before `spawn` puts it in its job.
+fn create(
+    app: &[u16],
+    line: &mut [u16],
+    environment: &[u16],
+    cwd: Option<&[u16]>,
+    handles: &[HANDLE; 3],
+) -> io::Result<PROCESS_INFORMATION> {
+    let mut bytes = 0;
+    unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes) };
+    if bytes == 0 {
+        return Err(io::Error::other("cannot size process attributes"));
+    }
+    let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+    let list = storage.as_mut_ptr().cast();
+    if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut bytes) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _attributes = Attributes(storage);
+    if unsafe {
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            handles.as_ptr().cast(),
+            size_of_val(handles),
+            null_mut(),
+            null(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let mut start: STARTUPINFOEXW = unsafe { zeroed() };
+    start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    [
+        start.StartupInfo.hStdInput,
+        start.StartupInfo.hStdOutput,
+        start.StartupInfo.hStdError,
+    ] = *handles;
+    start.lpAttributeList = list;
+    let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
+    if unsafe {
+        CreateProcessW(
+            app.as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+            environment.as_ptr().cast(),
+            cwd.map_or(null(), |cwd| cwd.as_ptr()),
+            &start.StartupInfo,
+            &mut process,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(process)
+}
+
 pub(super) fn spawn(
     command: &Command,
     input: bool,
@@ -255,68 +319,29 @@ pub(super) fn spawn(
     for handle in handles {
         checked(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) })?;
     }
-    let mut bytes = 0;
-    unsafe { InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut bytes) };
-    ensure!(bytes > 0, "cannot size process attributes");
-    let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
-    let list = storage.as_mut_ptr().cast();
-    checked(unsafe { InitializeProcThreadAttributeList(list, 2, 0, &mut bytes) })?;
-    let _attributes = Attributes(storage);
-    for (attribute, values) in [
-        (
-            PROC_THREAD_ATTRIBUTE_JOB_LIST,
-            std::slice::from_ref(&job.0.0),
-        ),
-        (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_slice()),
-    ] {
-        checked(unsafe {
-            UpdateProcThreadAttribute(
-                list,
-                0,
-                attribute as usize,
-                values.as_ptr().cast(),
-                size_of_val(values),
-                null_mut(),
-                null(),
-            )
-        })
-        .context("configure contained provider creation")?;
-    }
-    let mut start: STARTUPINFOEXW = unsafe { zeroed() };
-    start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    [
-        start.StartupInfo.hStdInput,
-        start.StartupInfo.hStdOutput,
-        start.StartupInfo.hStdError,
-    ] = handles;
-    start.lpAttributeList = list;
-    let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
     let mut jobs = JOBS.lock().expect("provider jobs");
     jobs.retain(|job| job.strong_count() != 0);
     if let Some(before_spawn) = before_spawn {
         before_spawn()?;
     }
-    checked(unsafe {
-        CreateProcessW(
-            app.as_ptr(),
-            line.as_mut_ptr(),
-            null(),
-            null(),
-            1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-            environment.as_ptr().cast(),
-            cwd.as_ref().map_or(null(), |cwd| cwd.as_ptr()),
-            &start.StartupInfo,
-            &mut process,
-        )
-    })
-    .context("create provider inside job")?;
-    drop(Handle(process.hThread));
+    let process = create(&app, &mut line, &environment, cwd.as_deref(), &handles)
+        .context("create provider")?;
+    let thread = Handle(process.hThread);
+    let child_process = Handle(process.hProcess);
+    if let Err(error) = checked(unsafe { AssignProcessToJobObject(job.0.0, child_process.0) }) {
+        // The child is still suspended and no instruction has run yet, so a
+        // failed custody leaves nothing behind once it is killed here.
+        unsafe { TerminateProcess(child_process.0, 1) };
+        return Err(error).context("assign provider to job");
+    }
+    if unsafe { ResumeThread(thread.0) } == u32::MAX {
+        return Err(std::io::Error::last_os_error()).context("resume provider");
+    }
+    drop(thread);
     jobs.push(Arc::downgrade(&job.0));
     Ok((
         Child {
-            process: Handle(process.hProcess),
+            process: child_process,
             pid: process.dwProcessId,
             stdin: input.then_some(write_in),
             stdout: Some(stdout),
