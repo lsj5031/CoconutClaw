@@ -58,10 +58,10 @@ jobs:
           if not native_binary.is_file():
               raise SystemExit(f"missing native binary: {native_binary.resolve()}")
           os.environ["COCONUTCLAW_TEST_BINARY"] = str(native_binary.resolve())
-          os.environ["COCONUTCLAW_WAITING_GRAPH_ARTIFACTS"] = str(pathlib.Path("native-graph").resolve())
-          os.environ["COCONUTCLAW_RECONCILIATION_ARTIFACTS"] = str(pathlib.Path("native-reconciliation").resolve())
-          os.environ["COCONUTCLAW_CONTEXT_NOTIFICATION_ARTIFACTS"] = str(pathlib.Path("native-context-notifications").resolve())
-          os.environ["COCONUTCLAW_CALENDAR_ARTIFACTS"] = str(pathlib.Path("native-calendar").resolve())
+          os.environ["COCONUTCLAW_WAITING_GRAPH_ARTIFACTS"] = str(pathlib.Path("target/native-artifacts/native-graph").resolve())
+          os.environ["COCONUTCLAW_RECONCILIATION_ARTIFACTS"] = str(pathlib.Path("target/native-artifacts/native-reconciliation").resolve())
+          os.environ["COCONUTCLAW_CONTEXT_NOTIFICATION_ARTIFACTS"] = str(pathlib.Path("target/native-artifacts/native-context-notifications").resolve())
+          os.environ["COCONUTCLAW_CALENDAR_ARTIFACTS"] = str(pathlib.Path("target/native-artifacts/native-calendar").resolve())
           command = ["cargo", "test", "--workspace", "--all-targets", "--locked"]
           result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   text=True, encoding="utf-8", errors="replace")
@@ -138,10 +138,10 @@ jobs:
           path: |
             native-tests.log
             native-test-receipt.json
-            native-graph/
-            native-reconciliation/
-            native-context-notifications/
-            native-calendar/
+            target/native-artifacts/native-graph/
+            target/native-artifacts/native-reconciliation/
+            target/native-artifacts/native-context-notifications/
+            target/native-artifacts/native-calendar/
           if-no-files-found: warn
 
   windows-build:
