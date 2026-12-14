@@ -25,7 +25,7 @@ jobs:
           - macos-latest
     steps:
       - &checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - &toolchain
         name: Install stable toolchain
@@ -132,7 +132,7 @@ jobs:
       - &evidence
         name: Retain native test evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: native-tests-${{ matrix.os || 'windows-latest' }}
           path: |
