@@ -12,10 +12,20 @@ pub(super) struct TimeoutPolicy {
 
 impl TimeoutPolicy {
     pub fn new(total: Option<u64>, idle: u64, tool_idle: u64) -> Self {
+        Self::from_durations(
+            total.filter(|secs| *secs != 0).map(Duration::from_secs),
+            Duration::from_secs(idle),
+            Duration::from_secs(tool_idle),
+        )
+    }
+
+    // Same rule from explicit durations, so a test can use a window far below
+    // the one-second floor of the user-facing seconds settings.
+    pub fn from_durations(total: Option<Duration>, idle: Duration, tool_idle: Duration) -> Self {
         Self {
-            total: total.filter(|secs| *secs != 0).map(Duration::from_secs),
-            idle: Duration::from_secs(idle),
-            tool_idle: Duration::from_secs(tool_idle),
+            total,
+            idle,
+            tool_idle,
         }
     }
 }

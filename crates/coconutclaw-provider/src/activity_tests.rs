@@ -36,6 +36,65 @@ fn default_policy_allows_progress_past_old_deadline_and_thirty_minutes() {
 }
 
 #[test]
+fn fifty_millisecond_window_marks_a_stale_replay_inactive_and_fresh_progress_active() {
+    // The clock is the caller's: no wall-clock sleep, no scheduler race.
+    let start = Instant::now();
+    let window = Duration::from_millis(50);
+    let policy = TimeoutPolicy::from_durations(None, window, window);
+    let mut activity = Activity::new(start);
+    let pending = event(
+        "c",
+        "command_execution",
+        "started",
+        r#""command":"build","status":"in_progress","aggregated_output":"A""#,
+    );
+    activity.observe(&pending, start);
+    // Inside the window the turn is still live, so it is not inactivity.
+    assert!(
+        activity
+            .timeout(policy, start, start + Duration::from_millis(49))
+            .is_none()
+    );
+    // At the window the same turn is stale, so it is inactivity, not success.
+    let reason = activity
+        .timeout(policy, start, start + window)
+        .unwrap_or_default();
+    assert!(reason.contains("inactivity"), "{reason}");
+    assert!(reason.contains("pending tool: true"), "{reason}");
+    // Replaying the identical stale snapshot is not progress either.
+    let replay = start + Duration::from_millis(60);
+    activity.observe(&pending, replay);
+    assert_eq!(activity.last, start, "a stale replay renewed the window");
+    assert!(
+        activity
+            .timeout(policy, start, replay)
+            .unwrap_or_default()
+            .contains("inactivity")
+    );
+    // Genuine new progress inside the window keeps the turn alive.
+    activity.observe(
+        &event(
+            "c",
+            "command_execution",
+            "updated",
+            r#""command":"build","status":"in_progress","aggregated_output":"AB""#,
+        ),
+        replay,
+    );
+    assert!(
+        activity
+            .timeout(policy, start, replay + Duration::from_millis(49))
+            .is_none()
+    );
+    assert!(
+        activity
+            .timeout(policy, start, replay + window)
+            .unwrap_or_default()
+            .contains("inactivity")
+    );
+}
+
+#[test]
 fn total_deadline_zero_none_and_exact_boundaries() {
     let start = Instant::now();
     let mut activity = Activity::new(start);

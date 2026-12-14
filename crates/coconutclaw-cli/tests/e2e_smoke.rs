@@ -828,7 +828,10 @@ printf 'TELEGRAM_REPLY: replay-only success\n' > "$out"
             assert!(status.success());
             break;
         }
-        assert!(start.elapsed() < Duration::from_secs(6));
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "the replay did not terminate; this bound only proves the test ends"
+        );
         thread::sleep(Duration::from_millis(20));
     }
     let output = fs::read_to_string(dir.join("stdout")).unwrap();
@@ -842,9 +845,83 @@ printf 'TELEGRAM_REPLY: replay-only success\n' > "$out"
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_ne!(status, "ok");
-    assert!((2000..4000).contains(&duration), "{duration}");
+    assert_ne!(status, "ok", "a replay cut for inactivity is not a success");
+    assert!(
+        duration >= 2000,
+        "the tool allowance was not reached before the replay was cut: {duration}ms"
+    );
+    assert!(
+        duration < 120_000,
+        "the recorded duration is a runaway; this bound only proves the turn ended: {duration}ms"
+    );
     eprintln!("CLI replay: status={status}, persisted duration={duration}ms");
+}
+
+#[test]
+fn once_turn_inside_idle_window_is_recorded_as_success() {
+    // The other side of the boundary: a turn that finishes inside the same
+    // allowance is a success, and nothing is left running behind it.
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let provider = dir.join("inside-window.sh");
+    fs::write(
+        &provider,
+        r#"/bin/cat >/dev/null
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--output-last-message" ]; then shift; out=$1; fi
+  shift
+done
+printf '%s\n' '{"type":"thread.started","thread_id":"inside-window"}'
+printf 'TELEGRAM_REPLY: inside-window success\n' > "$out"
+"#,
+    )
+    .unwrap();
+    let stdout = fs::File::create(dir.join("stdout")).unwrap();
+    let start = Instant::now();
+    let mut process = Process(
+        command(dir)
+            .env("CODEX_BIN", format!("/bin/sh \"{}\"", provider.display()))
+            .env("PROVIDER_TIMEOUT_SECS", "0")
+            .env("PROVIDER_IDLE_TIMEOUT_SECS", "1")
+            .env("PROVIDER_TOOL_IDLE_TIMEOUT_SECS", "2")
+            .args([
+                "once",
+                "--chat-id",
+                "321",
+                "--inject-text",
+                "synthetic inside window",
+            ])
+            .stdout(stdout)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    loop {
+        if let Some(status) = process.0.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "the in-window turn did not terminate; this bound only proves the test ends"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = fs::read_to_string(dir.join("stdout")).unwrap();
+    assert!(output.contains("inside-window success"), "{output}");
+    assert!(!output.contains("inactivity"), "{output}");
+    let db = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let status: String = db
+        .query_row(
+            "SELECT status FROM turns ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "ok",
+        "a turn that finished inside the allowance is a success"
+    );
 }
 
 #[test]
