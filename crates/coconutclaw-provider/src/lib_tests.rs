@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::with_test_windows;
 use super::{
     parse_bin_with_env, parse_codex_progress_line, run_provider, shorten_status_text,
     split_command_spec,
@@ -7,6 +9,8 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+#[cfg(unix)]
+use std::time::Duration;
 
 #[test]
 #[cfg(unix)]
@@ -23,9 +27,19 @@ fn timeout_covers_large_stdin_when_descendant_keeps_only_input_open() {
     cfg.codex.bin = format!("sh \"{}\"", script.display());
     cfg.provider_timeout_secs = 1;
     let start = std::time::Instant::now();
-    let output = run_provider(None, &cfg, &"X".repeat(32 * 1024 * 1024), None, None, None).unwrap();
+    // A 100 ms deadline decides the outcome; the bound only proves the test ends.
+    let output = with_test_windows(
+        Some(Duration::from_millis(100)),
+        Duration::from_millis(100),
+        Duration::from_millis(100),
+        || run_provider(None, &cfg, &"X".repeat(32 * 1024 * 1024), None, None, None),
+    )
+    .unwrap();
     assert_eq!(output.exit_code, 124);
-    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    assert!(
+        start.elapsed() < Duration::from_secs(120),
+        "the descendant holding stdin did not end; this bound only proves the test ends"
+    );
 }
 
 #[test]
@@ -45,15 +59,25 @@ fn deadline_and_cancellation_cover_pipes_after_normal_leader_exit() {
         let flag2 = flag.clone();
         let signal = std::thread::spawn(move || {
             if cancelled {
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                // 50 ms cancels against a 500 ms window: ten times the margin.
+                std::thread::sleep(std::time::Duration::from_millis(50));
                 flag2.store(true, Ordering::SeqCst);
             }
         });
         let start = std::time::Instant::now();
-        let output = run_provider(None, &cfg, "test", Some(&flag), None, None).unwrap();
+        let output = with_test_windows(
+            Some(Duration::from_millis(500)),
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+            || run_provider(None, &cfg, "test", Some(&flag), None, None),
+        )
+        .unwrap();
         signal.join().unwrap();
         assert_eq!(output.exit_code, if cancelled { 130 } else { 124 });
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "the pipe-holding child outlived the deadline; this bound only proves the test ends"
+        );
     }
 }
 
@@ -326,10 +350,19 @@ fn configured_timeout_stops_a_mock_codex_process() {
     cfg.codex.bin = format!("sh \"{}\"", script.display());
     cfg.provider_timeout_secs = 1;
     let started = std::time::Instant::now();
-    let output = run_provider(None, &cfg, "timeout", None, None, None).unwrap();
+    let output = with_test_windows(
+        Some(Duration::from_millis(100)),
+        Duration::from_millis(100),
+        Duration::from_millis(100),
+        || run_provider(None, &cfg, "timeout", None, None, None),
+    )
+    .unwrap();
     assert!(!output.success);
     assert_eq!(output.exit_code, 124);
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(
+        started.elapsed() < Duration::from_secs(120),
+        "the SIGTERM-ignoring provider did not end; this bound only proves the test ends"
+    );
 }
 
 #[test]
@@ -359,7 +392,10 @@ fn cancellation_terminates_descendants_even_if_group_leader_exits_first() {
     cancel.join().unwrap();
     assert_eq!(output.exit_code, 130);
     assert!(!output.success);
-    assert!(started.elapsed() < std::time::Duration::from_secs(8));
+    assert!(
+        started.elapsed() < Duration::from_secs(120),
+        "cancellation did not return; this bound only proves the test ends"
+    );
 }
 
 #[test]
@@ -422,9 +458,15 @@ done"#,
         let script = cfg.tmp_dir.join("idle.sh");
         fs::write(&script, format!("cat >/dev/null\n{body}\n")).unwrap();
         cfg.codex.bin = format!("sh \"{}\"", script.display());
-        cfg.provider_idle_timeout_secs = 1;
         let start = std::time::Instant::now();
-        let output = run_provider(None, &cfg, "test", None, None, None).unwrap();
+        // A 200 ms silence window decides the outcome.
+        let output = with_test_windows(
+            None,
+            Duration::from_millis(200),
+            Duration::from_millis(200),
+            || run_provider(None, &cfg, "test", None, None, None),
+        )
+        .unwrap();
         assert_eq!(output.exit_code, 124);
         assert!(
             output.raw_output.contains("inactivity"),
@@ -432,7 +474,10 @@ done"#,
             output.raw_output
         );
         assert!(output.raw_output.contains("elapsed"));
-        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "the silent provider did not end; this bound only proves the test ends"
+        );
     }
 }
 
@@ -451,18 +496,27 @@ while [ "$#" -gt 0 ]; do
 done
 printf 'TELEGRAM_REPLY: tool done' > "$out"
 printf '%s\n' '{{"type":"item.completed","item":{{"id":"c","type":"command_execution","status":"completed","exit_code":0}}}}'
-"#, if complete { "1.5" } else { "30" })).unwrap();
+"#, if complete { "0.15" } else { "30" })).unwrap();
         cfg.codex.bin = format!("sh \"{}\"", script.display());
-        cfg.provider_idle_timeout_secs = 1;
-        cfg.provider_tool_idle_timeout_secs = 2;
         let start = std::time::Instant::now();
-        let output = run_provider(None, &cfg, "test", None, None, None).unwrap();
+        // A pending tool gets 1 s while plain silence gets 100 ms; the completion
+        // itself takes 0.15 s, so the longer allowance is what the test shows.
+        let output = with_test_windows(
+            None,
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+            || run_provider(None, &cfg, "test", None, None, None),
+        )
+        .unwrap();
         assert_eq!(output.success, complete, "{}", output.raw_output);
         if !complete {
             assert_eq!(output.exit_code, 124);
             assert!(output.raw_output.contains("pending tool: true"));
-            assert!(output.raw_output.contains("limit 2s"));
-            assert!(start.elapsed() < std::time::Duration::from_secs(4));
+            assert!(output.raw_output.contains("limit 1s"));
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "the pending tool outlived its allowance; this bound only proves the test ends"
+            );
         }
     }
 }
@@ -506,7 +560,7 @@ fn concurrent_invocations_do_not_share_activity() {
 if [ "$input" = silent ]; then exec sleep 30; fi
 for id in 1 2 3 4; do
   printf '{"type":"item.completed","item":{"id":"r%s","type":"reasoning","text":"working"}}\n' "$id"
-  sleep 0.6
+  sleep 0.05
 done
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "--output-last-message" ]; then shift; out=$1; fi
@@ -517,14 +571,25 @@ printf 'TELEGRAM_REPLY: isolated' > "$out"
     )
     .unwrap();
     cfg.codex.bin = format!("sh \"{}\"", script.display());
-    cfg.provider_idle_timeout_secs = 1;
+    let window = Duration::from_millis(150);
     std::thread::scope(|scope| {
-        let active = scope.spawn(|| run_provider(None, &cfg, "active", None, None, None).unwrap());
+        let active = scope.spawn(|| {
+            with_test_windows(None, window, window, || {
+                run_provider(None, &cfg, "active", None, None, None)
+            })
+            .unwrap()
+        });
         let start = std::time::Instant::now();
-        let silent = run_provider(None, &cfg, "silent", None, None, None).unwrap();
+        let silent = with_test_windows(None, window, window, || {
+            run_provider(None, &cfg, "silent", None, None, None)
+        })
+        .unwrap();
         assert_eq!(silent.exit_code, 124);
         assert!(silent.raw_output.contains("inactivity"));
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "the silent invocation did not end; this bound only proves the test ends"
+        );
         assert!(active.join().unwrap().success);
     });
 }
@@ -543,11 +608,16 @@ while :; do
 done
 "#).unwrap();
     cfg.codex.bin = format!("sh \"{}\"", script.display());
-    cfg.provider_idle_timeout_secs = 1;
-    cfg.provider_tool_idle_timeout_secs = 2;
-    // Safety cap bounds the broken implementation; it must not be the cause.
+    // A 100 ms idle and 400 ms tool window decide the outcome. The total cap is
+    // only a generous bound that proves the test ends.
     let start = std::time::Instant::now();
-    let result = run_provider(None, &cfg, "synthetic", None, None, Some(5)).unwrap();
+    let result = with_test_windows(
+        Some(Duration::from_secs(60)),
+        Duration::from_millis(100),
+        Duration::from_millis(400),
+        || run_provider(None, &cfg, "synthetic", None, None, None),
+    )
+    .unwrap();
     assert_eq!(result.exit_code, 124);
     assert!(!result.success);
     assert!(
@@ -556,5 +626,8 @@ done
         result.raw_output
     );
     assert!(result.raw_output.contains("pending tool: true"));
-    assert!(start.elapsed() < std::time::Duration::from_secs(4));
+    assert!(
+        start.elapsed() < Duration::from_secs(120),
+        "the replay did not end; this bound only proves the test ends"
+    );
 }

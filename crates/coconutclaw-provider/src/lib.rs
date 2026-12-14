@@ -25,6 +25,62 @@ use windows::Child;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
+
+// Test-only window override. The user-facing settings are whole seconds, so a
+// test that needs a short window injects one here instead of sleeping on the
+// wall clock. Compiled out of every production build.
+#[cfg(all(test, unix))]
+mod test_windows {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    type Windows = (Option<Duration>, Duration, Duration);
+
+    thread_local! {
+        static WINDOWS: Cell<Option<Windows>> = const { Cell::new(None) };
+    }
+
+    pub fn set(total: Option<Duration>, idle: Duration, tool_idle: Duration) {
+        WINDOWS.with(|windows| windows.set(Some((total, idle, tool_idle))));
+    }
+
+    pub fn clear() {
+        WINDOWS.with(|windows| windows.set(None));
+    }
+
+    pub fn get() -> Option<Windows> {
+        WINDOWS.with(|windows| windows.get())
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn with_test_windows<T>(
+    total: Option<std::time::Duration>,
+    idle: std::time::Duration,
+    tool_idle: std::time::Duration,
+    run: impl FnOnce() -> T,
+) -> T {
+    test_windows::set(total, idle, tool_idle);
+    let result = run();
+    test_windows::clear();
+    result
+}
+
+fn provider_timeout_policy(ctx: &ProviderCtx) -> TimeoutPolicy {
+    #[cfg(all(test, unix))]
+    if let Some((total, idle, tool_idle)) = test_windows::get() {
+        return TimeoutPolicy::from_durations(
+            total.filter(|window| !window.is_zero()),
+            idle,
+            tool_idle,
+        );
+    }
+    TimeoutPolicy::new(
+        ctx.timeout_secs.or(Some(ctx.config.provider_timeout_secs)),
+        ctx.config.provider_idle_timeout_secs,
+        ctx.config.provider_tool_idle_timeout_secs,
+    )
+}
 #[cfg(windows)]
 mod windows;
 use activity::{Activity, TimeoutPolicy};
@@ -311,12 +367,7 @@ fn run_provider_impl<P: ProviderRunner>(provider: &P, ctx: &ProviderCtx) -> Resu
             ctx.progress_tx,
             progress_parser,
             provider.bin_name(),
-            TimeoutPolicy::new(
-                ctx.timeout_secs.or(Some(ctx.config.provider_timeout_secs)),
-                ctx.config.provider_idle_timeout_secs,
-                ctx.config.provider_tool_idle_timeout_secs,
-            )
-            .into(),
+            provider_timeout_policy(ctx).into(),
         )
     };
 
