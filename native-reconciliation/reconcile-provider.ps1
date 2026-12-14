@@ -1,1 +1,1 @@
-[IO.File]::AppendAllText((Join-Path $PSScriptRoot 'reconcile-provider-calls'),'unexpected'); exit 1
+$d=Join-Path $PSScriptRoot 'native-artifacts'; [IO.Directory]::CreateDirectory($d)|Out-Null; [IO.File]::AppendAllText((Join-Path $d 'reconcile-provider-calls'),'unexpected'); exit 1

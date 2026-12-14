@@ -42,3 +42,19 @@ __pycache__/
 
 # Isolated desktop build and validation artifacts
 .desktop-attempt/
+
+# Fixture evidence written by the native provider stubs, never read back
+native-artifacts/
+native-tests.log
+native-*/**/calendar-calls
+native-*/**/calendar-input
+native-*/**/calendar-acceptance.json
+native-*/**/context-args
+native-*/**/context-calls
+native-*/**/context-first
+native-*/**/context-second
+native-*/**/graph-calls
+native-*/**/graph-last-context
+native-*/**/http-requests.json
+native-*/**/reconcile-provider-calls
+native-*/**/waited
