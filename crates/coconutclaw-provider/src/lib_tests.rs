@@ -339,30 +339,68 @@ printf '%s\n' '{{"type":"thread.started","thread_id":"chat-thread"}}'
 #[test]
 #[cfg(unix)]
 fn configured_timeout_stops_a_mock_codex_process() {
-    let mut cfg = RuntimeConfig::test_config();
-    let script = cfg.tmp_dir.join("codex-timeout-mock");
-    fs::write(
-        &script,
-        "#!/bin/sh\ntrap '' TERM\ncat >/dev/null\nexec sleep 30\n",
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    cfg.codex.bin = format!("sh \"{}\"", script.display());
-    cfg.provider_timeout_secs = 1;
-    let started = std::time::Instant::now();
-    let output = with_test_windows(
-        Some(Duration::from_millis(100)),
-        Duration::from_millis(100),
-        Duration::from_millis(100),
-        || run_provider(None, &cfg, "timeout", None, None, None),
-    )
-    .unwrap();
-    assert!(!output.success);
-    assert_eq!(output.exit_code, 124);
-    assert!(
-        started.elapsed() < Duration::from_secs(120),
-        "the SIGTERM-ignoring provider did not end; this bound only proves the test ends"
-    );
+    // Two cases tell the policies apart. One injects a short total deadline, the
+    // other runs the real configured silence window with the total deadline off,
+    // so each run can only be ended by the policy it names in its reason.
+    for synthetic in [true, false] {
+        let mut cfg = RuntimeConfig::test_config();
+        let script = cfg.tmp_dir.join("codex-timeout-mock");
+        fs::write(
+            &script,
+            "#!/bin/sh\ntrap '' TERM\ncat >/dev/null\nexec sleep 30\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        cfg.codex.bin = format!("sh \"{}\"", script.display());
+        // The silence window is one whole second, the smallest user-facing unit,
+        // and the total deadline is switched off for this run.
+        cfg.provider_timeout_secs = 0;
+        cfg.provider_idle_timeout_secs = 1;
+        cfg.provider_tool_idle_timeout_secs = 2;
+        let started = std::time::Instant::now();
+        let run = || run_provider(None, &cfg, "timeout", None, None, None);
+        let output = if synthetic {
+            // A 1 s total against a 60 s silence window: only the deadline fires.
+            with_test_windows(
+                Some(Duration::from_secs(1)),
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                run,
+            )
+        } else {
+            run()
+        }
+        .unwrap();
+        assert!(!output.success);
+        assert_eq!(output.exit_code, 124);
+        if synthetic {
+            assert!(
+                output
+                    .raw_output
+                    .contains("configured total deadline of 1s"),
+                "{}",
+                output.raw_output
+            );
+            assert!(!output.raw_output.contains("inactivity"));
+        } else {
+            assert!(
+                output.raw_output.contains("inactivity"),
+                "{}",
+                output.raw_output
+            );
+            assert!(
+                output.raw_output.contains("limit 1s")
+                    && output.raw_output.contains("pending tool: false"),
+                "the reason must name the idle policy: {}",
+                output.raw_output
+            );
+            assert!(!output.raw_output.contains("total deadline"));
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "the SIGTERM-ignoring provider did not end; this bound only proves the test ends"
+        );
+    }
 }
 
 #[test]
@@ -551,15 +589,24 @@ done
 #[test]
 #[cfg(unix)]
 fn concurrent_invocations_do_not_share_activity() {
+    // A hung run cannot be interrupted after it returns, so both invocations are
+    // held to a receive timeout that fails inside this test's own bound.
+    const BOUND: Duration = Duration::from_secs(30);
     let mut cfg = RuntimeConfig::test_config();
     let script = cfg.tmp_dir.join("isolated.sh");
+    let stop = cfg.tmp_dir.join("active-stop");
+    // The silent run never speaks. The active run reports a fresh line every
+    // 200 ms and stops only when the test removes its excuse to keep going.
     fs::write(
         &script,
         r#"input=$(cat)
 if [ "$input" = silent ]; then exec sleep 30; fi
-for id in 1 2 3 4; do
+stop="${0%/*}/active-stop"
+id=0
+while [ ! -f "$stop" ]; do
+  id=$((id+1))
   printf '{"type":"item.completed","item":{"id":"r%s","type":"reasoning","text":"working"}}\n' "$id"
-  sleep 0.05
+  sleep 0.2
 done
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "--output-last-message" ]; then shift; out=$1; fi
@@ -570,29 +617,47 @@ printf 'TELEGRAM_REPLY: isolated' > "$out"
     )
     .unwrap();
     cfg.codex.bin = format!("sh \"{}\"", script.display());
-    // One second keeps the allowance above exit and drain latency while the
-    // active invocation reports progress every 50 ms, twenty times the margin.
+    // One second keeps the allowance above exit and drain latency, and progress
+    // every 200 ms gives five times the margin.
     let window = Duration::from_secs(1);
-    std::thread::scope(|scope| {
-        let active = scope.spawn(|| {
-            with_test_windows(None, window, window, || {
-                run_provider(None, &cfg, "active", None, None, None)
-            })
-            .unwrap()
-        });
-        let start = std::time::Instant::now();
-        let silent = with_test_windows(None, window, window, || {
-            run_provider(None, &cfg, "silent", None, None, None)
+    let (active_tx, active_rx) = std::sync::mpsc::channel();
+    let active_cfg = cfg.clone();
+    let active = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let output = with_test_windows(None, window, window, || {
+            run_provider(None, &active_cfg, "active", None, None, None)
         })
         .unwrap();
-        assert_eq!(silent.exit_code, 124);
-        assert!(silent.raw_output.contains("inactivity"));
-        assert!(
-            start.elapsed() < Duration::from_secs(120),
-            "the silent invocation did not end; this bound only proves the test ends"
-        );
-        assert!(active.join().unwrap().success);
+        let _ = active_tx.send((output, started.elapsed()));
     });
+    let (silent_tx, silent_rx) = std::sync::mpsc::channel();
+    let silent_cfg = cfg.clone();
+    let silent = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let output = with_test_windows(None, window, window, || {
+            run_provider(None, &silent_cfg, "silent", None, None, None)
+        })
+        .unwrap();
+        let _ = silent_tx.send((output, started.elapsed()));
+    });
+    let (silent_output, silent_elapsed) = silent_rx
+        .recv_timeout(BOUND)
+        .expect("the silent invocation did not end inside the test bound");
+    silent.join().unwrap();
+    assert_eq!(silent_output.exit_code, 124);
+    assert!(silent_output.raw_output.contains("inactivity"));
+    // Hold the active run past the window that just cut the silent one.
+    std::thread::sleep(window);
+    fs::write(&stop, b"").unwrap();
+    let (active_output, active_elapsed) = active_rx
+        .recv_timeout(BOUND + window)
+        .expect("the active invocation did not end inside the test bound");
+    active.join().unwrap();
+    assert!(active_output.success, "{}", active_output.raw_output);
+    assert!(
+        active_elapsed > silent_elapsed + window / 2,
+        "progress alone must keep the active invocation alive past the window: {active_elapsed:?} against {silent_elapsed:?}"
+    );
 }
 
 #[test]

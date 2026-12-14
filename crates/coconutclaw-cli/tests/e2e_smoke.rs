@@ -858,6 +858,74 @@ printf 'TELEGRAM_REPLY: replay-only success\n' > "$out"
 }
 
 #[test]
+fn once_silent_provider_reports_the_idle_policy_through_real_configuration() {
+    // One end-to-end run of the real policy through the real CLI: the total
+    // deadline is off, so only the one-second silence window can end the turn.
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let provider = dir.join("silent.sh");
+    fs::write(
+        &provider,
+        "#!/bin/sh\n/bin/cat >/dev/null\nexec /bin/sleep 30\n",
+    )
+    .unwrap();
+    let stdout = fs::File::create(dir.join("stdout")).unwrap();
+    let start = Instant::now();
+    let mut process = Process(
+        command(dir)
+            .env("CODEX_BIN", format!("/bin/sh \"{}\"", provider.display()))
+            .env("PROVIDER_TIMEOUT_SECS", "0")
+            .env("PROVIDER_IDLE_TIMEOUT_SECS", "1")
+            .env("PROVIDER_TOOL_IDLE_TIMEOUT_SECS", "2")
+            .args([
+                "once",
+                "--chat-id",
+                "321",
+                "--inject-text",
+                "synthetic silence",
+            ])
+            .stdout(stdout)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    loop {
+        if let Some(status) = process.0.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "the turn must end with a recorded timeout"
+            );
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the silence window did not end the turn inside the test bound"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = fs::read_to_string(dir.join("stdout")).unwrap();
+    assert!(output.contains("inactivity"), "{output}");
+    assert!(
+        output.contains("limit 1s") && output.contains("pending tool: false"),
+        "the reason must name the idle policy: {output}"
+    );
+    assert!(!output.contains("total deadline"), "{output}");
+    let db = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let status: String = db
+        .query_row(
+            "SELECT status FROM turns ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_ne!(status, "ok", "a turn cut for inactivity is not a success");
+    eprintln!(
+        "CLI idle policy: status={status}, elapsed={}ms",
+        start.elapsed().as_millis()
+    );
+}
+
+#[test]
 fn once_turn_inside_idle_window_is_recorded_as_success() {
     // The other side of the boundary: a turn that finishes inside the same
     // allowance is a success, and nothing is left running behind it.
