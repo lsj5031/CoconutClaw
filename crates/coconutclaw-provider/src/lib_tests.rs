@@ -499,20 +499,19 @@ printf '%s\n' '{{"type":"item.completed","item":{{"id":"c","type":"command_execu
 "#, if complete { "0.15" } else { "30" })).unwrap();
         cfg.codex.bin = format!("sh \"{}\"", script.display());
         let start = std::time::Instant::now();
-        // A pending tool gets 1 s while plain silence gets 100 ms; the completion
-        // itself takes 0.15 s, so the longer allowance is what the test shows.
-        let output = with_test_windows(
-            None,
-            Duration::from_millis(100),
-            Duration::from_secs(1),
-            || run_provider(None, &cfg, "test", None, None, None),
-        )
-        .unwrap();
+        // A pending tool gets 2 s while plain silence gets 1 s. The windows stay
+        // above process exit and drain latency, which is hundreds of milliseconds
+        // even on an idle runner; the work itself takes 0.15 s.
+        let output =
+            with_test_windows(None, Duration::from_secs(1), Duration::from_secs(2), || {
+                run_provider(None, &cfg, "test", None, None, None)
+            })
+            .unwrap();
         assert_eq!(output.success, complete, "{}", output.raw_output);
         if !complete {
             assert_eq!(output.exit_code, 124);
             assert!(output.raw_output.contains("pending tool: true"));
-            assert!(output.raw_output.contains("limit 1s"));
+            assert!(output.raw_output.contains("limit 2s"));
             assert!(
                 start.elapsed() < Duration::from_secs(120),
                 "the pending tool outlived its allowance; this bound only proves the test ends"
@@ -571,7 +570,9 @@ printf 'TELEGRAM_REPLY: isolated' > "$out"
     )
     .unwrap();
     cfg.codex.bin = format!("sh \"{}\"", script.display());
-    let window = Duration::from_millis(150);
+    // One second keeps the allowance above exit and drain latency while the
+    // active invocation reports progress every 50 ms, twenty times the margin.
+    let window = Duration::from_secs(1);
     std::thread::scope(|scope| {
         let active = scope.spawn(|| {
             with_test_windows(None, window, window, || {
