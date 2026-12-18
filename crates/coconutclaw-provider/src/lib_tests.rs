@@ -674,13 +674,15 @@ while :; do
 done
 "#).unwrap();
     cfg.codex.bin = format!("sh \"{}\"", script.display());
-    // A 100 ms idle and 400 ms tool window decide the outcome. The total cap is
-    // only a generous bound that proves the test ends.
+    // The windows stay above process startup, exit and drain latency, which is
+    // hundreds of milliseconds on macOS runners. The replays never renew it, so
+    // the pending tool ends at the 2 s allowance. The total cap is only a
+    // generous bound that proves the test ends.
     let start = std::time::Instant::now();
     let result = with_test_windows(
         Some(Duration::from_secs(60)),
-        Duration::from_millis(100),
-        Duration::from_millis(400),
+        Duration::from_secs(1),
+        Duration::from_secs(2),
         || run_provider(None, &cfg, "synthetic", None, None, None),
     )
     .unwrap();
